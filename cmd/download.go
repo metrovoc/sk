@@ -14,6 +14,14 @@ var downloadOutput string
 var downloadCmd = &cobra.Command{
 	Use:   "download <url>",
 	Short: "Download a Slack-hosted file",
+	Long: `Download a Slack-hosted file with authentication.
+
+Use url_private_download from message file attachments.
+Shows progress for files >= 1 MiB.
+
+Examples:
+  sk download "https://files.slack.com/files-pri/.../file.pdf"
+  sk download "https://files.slack.com/files-pri/.../file.pdf" -o ~/downloads/`,
 	Args: func(cmd *cobra.Command, args []string) error {
 		if len(args) == 0 {
 			return errors.New("url is required")

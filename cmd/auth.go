@@ -21,6 +21,14 @@ var authCmd = &cobra.Command{
 var authLoginCmd = &cobra.Command{
 	Use:   "login",
 	Short: "Log in and store credentials",
+	Long: `Store Slack browser session credentials.
+
+How to get your tokens:
+  1. Open Slack in browser → DevTools (F12)
+  2. Network tab → find any API request → copy token value (xoxc-...)
+  3. Application tab → Cookies → copy "d" value (xoxd-...)
+
+Credentials are stored in ~/.sk/credentials.json (mode 0600).`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(os.Stdout, "To authenticate, open Slack in your browser and get:")
 		fmt.Fprintln(os.Stdout, "1) xoxc token from Local Storage -> key: token")

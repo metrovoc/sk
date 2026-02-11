@@ -7,9 +7,23 @@ import (
 	"github.com/spf13/cobra"
 )
 
+var Version = "dev"
+
 var rootCmd = &cobra.Command{
-	Use:           "sk",
-	Short:         "Slack API proxy CLI",
+	Use:   "sk",
+	Short: "Thin Slack API proxy CLI",
+	Long: `sk — thin Slack API proxy CLI
+
+Authenticates with browser session tokens (xoxc + xoxd).
+No Slack App installation required.
+
+  sk auth login                          Store credentials
+  sk api conversations.list              List channels
+  sk api conversations.history --channel C123 --limit 10
+  sk download <file_url> -o ./file.pdf   Download file
+
+Docs: https://github.com/metrovoc/sk`,
+	Version:       Version,
 	SilenceUsage:  true,
 	SilenceErrors: true,
 }

@@ -21,8 +21,26 @@ type apiOptions struct {
 }
 
 var apiCmd = &cobra.Command{
-	Use:                "api <method> [--params...]",
-	Short:              "Call Slack Web API",
+	Use:   "api <method> [--params...]",
+	Short: "Call Slack Web API",
+	Long: `Transparent passthrough to any Slack Web API method.
+
+All --key value pairs are forwarded as API parameters.
+Auto-paginates by default, merging results across pages.
+
+Flags:
+  --limit N        Cap total items returned across all pages
+  --no-paginate    Return single page only
+  --jq <expr>      Filter output with jq expression
+  --raw            Disable pretty printing
+
+Examples:
+  sk api conversations.list --types public_channel
+  sk api conversations.history --channel C0123ABCD --limit 20
+  sk api search.messages --query "important"
+  sk api users.info --user U0123ABCD --jq '.user.real_name'
+
+API reference: https://api.slack.com/methods`,
 	DisableFlagParsing: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if hasHelpArg(args) {
