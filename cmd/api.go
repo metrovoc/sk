@@ -4,7 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"io"
+	"sort"
 	"strings"
 
 	"github.com/itchyny/gojq"
@@ -18,6 +19,8 @@ type apiOptions struct {
 	Limit    int
 	JQ       string
 	Raw      bool
+	Yes      bool
+	Confirm  string
 }
 
 var apiCmd = &cobra.Command{
@@ -33,6 +36,8 @@ Flags:
   --no-paginate    Return single page only
   --jq <expr>      Filter output with jq expression
   --raw            Disable pretty printing
+  -y, --yes        Confirm write operations
+  --confirm <m>    Confirm destructive operation for method <m>
 
 Examples:
   sk api conversations.list --types public_channel
@@ -47,6 +52,11 @@ API reference: https://api.slack.com/methods`,
 			return cmd.Help()
 		}
 		method, params, opts, err := parseAPIArgs(args)
+		if err != nil {
+			return err
+		}
+
+		err = ensureAPISafety(cmd.ErrOrStderr(), method, params, opts)
 		if err != nil {
 			return err
 		}
@@ -80,7 +90,7 @@ API reference: https://api.slack.com/methods`,
 			return err
 		}
 
-		_, err = os.Stdout.Write(append(data, '\n'))
+		_, err = cmd.OutOrStdout().Write(append(data, '\n'))
 		return err
 	},
 }
@@ -99,11 +109,31 @@ func parseAPIArgs(args []string) (string, map[string][]string, apiOptions, error
 		if arg == "--" {
 			return "", nil, apiOptions{}, errors.New("unexpected -- delimiter")
 		}
+		if arg == "-y" {
+			opts.Yes = true
+			continue
+		}
 		if !strings.HasPrefix(arg, "--") {
 			return "", nil, apiOptions{}, fmt.Errorf("unexpected argument: %s", arg)
 		}
 
 		switch {
+		case arg == "--yes":
+			opts.Yes = true
+		case strings.HasPrefix(arg, "--confirm="):
+			opts.Confirm = strings.TrimPrefix(arg, "--confirm=")
+			if strings.TrimSpace(opts.Confirm) == "" {
+				return "", nil, apiOptions{}, errors.New("--confirm requires a value")
+			}
+		case arg == "--confirm":
+			if i+1 >= len(args) {
+				return "", nil, apiOptions{}, errors.New("--confirm requires a value")
+			}
+			i++
+			opts.Confirm = args[i]
+			if strings.TrimSpace(opts.Confirm) == "" {
+				return "", nil, apiOptions{}, errors.New("--confirm requires a value")
+			}
 		case arg == "--no-paginate":
 			opts.Paginate = false
 		case arg == "--raw":
@@ -146,6 +176,65 @@ func parseAPIArgs(args []string) (string, map[string][]string, apiOptions, error
 	}
 
 	return method, params, opts, nil
+}
+
+type exitCodeError struct {
+	code int
+	msg  string
+}
+
+func (e exitCodeError) Error() string {
+	return e.msg
+}
+
+func (e exitCodeError) ExitCode() int {
+	return e.code
+}
+
+func ensureAPISafety(stderr io.Writer, method string, params map[string][]string, opts apiOptions) error {
+	level := api.ClassifyMethod(method)
+
+	switch level {
+	case api.OpRead:
+		return nil
+	case api.OpWrite:
+		if opts.Yes {
+			return nil
+		}
+		printConfirmationRequired(stderr, method, params, "write")
+		_, _ = fmt.Fprintln(stderr, "Re-run with --yes to execute.")
+		return exitCodeError{code: 9}
+	case api.OpDanger:
+		if opts.Confirm == "" {
+			printConfirmationRequired(stderr, method, params, "destructive")
+			_, _ = fmt.Fprintf(stderr, "Re-run with --confirm %s to execute.\n", method)
+			return exitCodeError{code: 9}
+		}
+		if opts.Confirm != method {
+			return fmt.Errorf("✗ --confirm value %q does not match method %q.", opts.Confirm, method)
+		}
+		return nil
+	default:
+		return nil
+	}
+}
+
+func printConfirmationRequired(w io.Writer, method string, params map[string][]string, level string) {
+	_, _ = fmt.Fprintf(w, "✗ %s is a %s operation.\n\n", method, level)
+	_, _ = fmt.Fprintf(w, "  POST https://slack.com/api/%s\n", method)
+
+	keys := make([]string, 0, len(params))
+	for key := range params {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		for _, value := range params[key] {
+			_, _ = fmt.Fprintf(w, "    %s: %s\n", key, value)
+		}
+	}
+
+	_, _ = fmt.Fprintln(w)
 }
 
 func hasHelpArg(args []string) bool {

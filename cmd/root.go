@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -30,8 +31,15 @@ Docs: https://github.com/metrovoc/sk`,
 
 func Execute() {
 	if err := rootCmd.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		exitCode := 1
+		var withCode interface{ ExitCode() int }
+		if errors.As(err, &withCode) {
+			exitCode = withCode.ExitCode()
+		}
+		if err.Error() != "" {
+			fmt.Fprintln(os.Stderr, err)
+		}
+		os.Exit(exitCode)
 	}
 }
 

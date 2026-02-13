@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"bytes"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -40,6 +42,29 @@ func TestParseAPIArgs(t *testing.T) {
 	}
 	if _, ok := params["limit"]; ok {
 		t.Fatalf("did not expect limit param injection")
+	}
+}
+
+func TestParseAPIArgsSafetyFlags(t *testing.T) {
+	_, _, opts, err := parseAPIArgs([]string{"chat.postMessage", "--yes"})
+	if err != nil {
+		t.Fatalf("parse failed: %v", err)
+	}
+	if !opts.Yes {
+		t.Fatalf("expected --yes to be parsed")
+	}
+
+	_, _, opts, err = parseAPIArgs([]string{"chat.delete", "--confirm", "chat.delete"})
+	if err != nil {
+		t.Fatalf("parse failed: %v", err)
+	}
+	if opts.Confirm != "chat.delete" {
+		t.Fatalf("unexpected confirm: %q", opts.Confirm)
+	}
+
+	_, _, _, err = parseAPIArgs([]string{"chat.delete", "--confirm"})
+	if err == nil || !strings.Contains(err.Error(), "--confirm requires a value") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
@@ -115,5 +140,68 @@ func TestParseAPIArgsErrors(t *testing.T) {
 	_, _, _, err = parseAPIArgs([]string{"method", "--flag", "--other"})
 	if err == nil || !strings.Contains(err.Error(), "requires a value") {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestEnsureAPISafetyWriteRejectedWithoutYes(t *testing.T) {
+	var stderr bytes.Buffer
+	err := ensureAPISafety(&stderr, "chat.postMessage", map[string][]string{"channel": {"C123"}}, apiOptions{})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	var coded interface{ ExitCode() int }
+	if !errors.As(err, &coded) || coded.ExitCode() != 9 {
+		t.Fatalf("expected exit code 9, got %v", err)
+	}
+	output := stderr.String()
+	if !strings.Contains(output, "chat.postMessage is a write operation") {
+		t.Fatalf("unexpected stderr: %s", output)
+	}
+	if !strings.Contains(output, "Re-run with --yes to execute.") {
+		t.Fatalf("unexpected stderr: %s", output)
+	}
+}
+
+func TestEnsureAPISafetyDangerRejectedWithoutConfirm(t *testing.T) {
+	var stderr bytes.Buffer
+	err := ensureAPISafety(&stderr, "chat.delete", map[string][]string{"channel": {"C123"}}, apiOptions{Yes: true})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	var coded interface{ ExitCode() int }
+	if !errors.As(err, &coded) || coded.ExitCode() != 9 {
+		t.Fatalf("expected exit code 9, got %v", err)
+	}
+	output := stderr.String()
+	if !strings.Contains(output, "chat.delete is a destructive operation") {
+		t.Fatalf("unexpected stderr: %s", output)
+	}
+	if !strings.Contains(output, "Re-run with --confirm chat.delete to execute.") {
+		t.Fatalf("unexpected stderr: %s", output)
+	}
+}
+
+func TestEnsureAPISafetyDangerWrongConfirm(t *testing.T) {
+	var stderr bytes.Buffer
+	err := ensureAPISafety(&stderr, "chat.delete", nil, apiOptions{Confirm: "chat.delet"})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if err.Error() != "✗ --confirm value \"chat.delet\" does not match method \"chat.delete\"." {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if stderr.String() != "" {
+		t.Fatalf("did not expect stderr output: %q", stderr.String())
+	}
+}
+
+func TestEnsureAPISafetyReadPasses(t *testing.T) {
+	var stderr bytes.Buffer
+	err := ensureAPISafety(&stderr, "conversations.list", nil, apiOptions{})
+	if err != nil {
+		t.Fatalf("expected nil error, got: %v", err)
+	}
+	if stderr.String() != "" {
+		t.Fatalf("did not expect stderr output: %q", stderr.String())
 	}
 }
