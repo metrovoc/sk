@@ -10,6 +10,8 @@ import (
 func TestParseAPIArgs(t *testing.T) {
 	method, params, opts, err := parseAPIArgs([]string{
 		"conversations.list",
+		"--account",
+		"acme-corp",
 		"--channel",
 		"C123",
 		"--no-paginate",
@@ -34,6 +36,9 @@ func TestParseAPIArgs(t *testing.T) {
 	if opts.JQ != ".ok" {
 		t.Fatalf("unexpected jq: %s", opts.JQ)
 	}
+	if opts.Account != "acme-corp" {
+		t.Fatalf("unexpected account: %s", opts.Account)
+	}
 	if !opts.Raw {
 		t.Fatalf("expected raw")
 	}
@@ -46,7 +51,15 @@ func TestParseAPIArgs(t *testing.T) {
 }
 
 func TestParseAPIArgsSafetyFlags(t *testing.T) {
-	_, _, opts, err := parseAPIArgs([]string{"chat.postMessage", "--yes"})
+	_, _, opts, err := parseAPIArgs([]string{"chat.postMessage", "-a", "personal", "--yes"})
+	if err != nil {
+		t.Fatalf("parse failed: %v", err)
+	}
+	if opts.Account != "personal" {
+		t.Fatalf("unexpected account: %q", opts.Account)
+	}
+
+	_, _, opts, err = parseAPIArgs([]string{"chat.postMessage", "--yes"})
 	if err != nil {
 		t.Fatalf("parse failed: %v", err)
 	}
@@ -64,6 +77,21 @@ func TestParseAPIArgsSafetyFlags(t *testing.T) {
 
 	_, _, _, err = parseAPIArgs([]string{"chat.delete", "--confirm"})
 	if err == nil || !strings.Contains(err.Error(), "--confirm requires a value") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	_, _, _, err = parseAPIArgs([]string{"auth.test", "--account"})
+	if err == nil || !strings.Contains(err.Error(), "--account requires a value") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	_, _, _, err = parseAPIArgs([]string{"auth.test", "--account", ""})
+	if err == nil || !strings.Contains(err.Error(), "--account requires a value") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	_, _, _, err = parseAPIArgs([]string{"auth.test", "-a", ""})
+	if err == nil || !strings.Contains(err.Error(), "--account requires a value") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

@@ -56,4 +56,4 @@ sk download "https://files.slack.com/files-pri/T0123/file.pdf" -o ~/papers/
 2. Network tab → find any API request → copy `token` value (`xoxc-...`)
 3. Application tab → Cookies → copy `d` value (`xoxd-...`)
 
-Credentials are stored in `~/.sk/credentials.json` (mode 0600).
+Credentials are stored in `~/.sk/accounts/*.json` and the active account is tracked in `~/.sk/current` (mode 0600; directory mode 0700).

@@ -21,6 +21,7 @@ type apiOptions struct {
 	Raw      bool
 	Yes      bool
 	Confirm  string
+	Account  string
 }
 
 var apiCmd = &cobra.Command{
@@ -61,7 +62,15 @@ API reference: https://api.slack.com/methods`,
 			return err
 		}
 
-		creds, err := auth.Load()
+		account := opts.Account
+		if account == "" {
+			account, err = resolveAccount(cmd)
+			if err != nil {
+				return err
+			}
+		}
+
+		creds, err := auth.Load(account)
 		if err != nil {
 			return err
 		}
@@ -113,11 +122,36 @@ func parseAPIArgs(args []string) (string, map[string][]string, apiOptions, error
 			opts.Yes = true
 			continue
 		}
+		if arg == "-a" {
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				return "", nil, apiOptions{}, errors.New("--account requires a value")
+			}
+			i++
+			opts.Account = args[i]
+			if strings.TrimSpace(opts.Account) == "" {
+				return "", nil, apiOptions{}, errors.New("--account requires a value")
+			}
+			continue
+		}
 		if !strings.HasPrefix(arg, "--") {
 			return "", nil, apiOptions{}, fmt.Errorf("unexpected argument: %s", arg)
 		}
 
 		switch {
+		case strings.HasPrefix(arg, "--account="):
+			opts.Account = strings.TrimPrefix(arg, "--account=")
+			if strings.TrimSpace(opts.Account) == "" {
+				return "", nil, apiOptions{}, errors.New("--account requires a value")
+			}
+		case arg == "--account":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				return "", nil, apiOptions{}, errors.New("--account requires a value")
+			}
+			i++
+			opts.Account = args[i]
+			if strings.TrimSpace(opts.Account) == "" {
+				return "", nil, apiOptions{}, errors.New("--account requires a value")
+			}
 		case arg == "--yes":
 			opts.Yes = true
 		case strings.HasPrefix(arg, "--confirm="):

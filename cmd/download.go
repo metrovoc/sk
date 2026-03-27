@@ -32,7 +32,12 @@ Examples:
 		return nil
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
-		creds, err := auth.Load()
+		account, err := resolveAccount(cmd)
+		if err != nil {
+			return err
+		}
+
+		creds, err := auth.Load(account)
 		if err != nil {
 			return err
 		}

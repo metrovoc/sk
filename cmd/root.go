@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"runtime/debug"
+	"strings"
 
 	"github.com/spf13/cobra"
 )
@@ -52,7 +53,33 @@ func Execute() {
 }
 
 func init() {
+	rootCmd.PersistentFlags().StringP("account", "a", "", "Account to use (overrides SK_ACCOUNT and current)")
 	rootCmd.AddCommand(authCmd)
 	rootCmd.AddCommand(apiCmd)
 	rootCmd.AddCommand(downloadCmd)
+}
+
+func resolveAccount(cmd *cobra.Command) (string, error) {
+	account, changed, err := flagAccount(cmd)
+	if err != nil {
+		return "", err
+	}
+	if changed {
+		return account, nil
+	}
+
+	return os.Getenv("SK_ACCOUNT"), nil
+}
+
+func flagAccount(cmd *cobra.Command) (string, bool, error) {
+	if cmd == nil || !cmd.Flags().Changed("account") {
+		return "", false, nil
+	}
+
+	account, _ := cmd.Flags().GetString("account")
+	if strings.TrimSpace(account) == "" {
+		return "", true, errors.New("--account requires a value")
+	}
+
+	return account, true, nil
 }
