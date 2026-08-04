@@ -50,6 +50,34 @@ func TestParseAPIArgs(t *testing.T) {
 	}
 }
 
+func TestParseAPIArgsAcceptsAccountBeforeMethod(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{name: "short", args: []string{"-a", "ut-base", "conversations.list", "--limit", "5"}},
+		{name: "long", args: []string{"--account", "ut-base", "conversations.list", "--limit", "5"}},
+		{name: "equals", args: []string{"--account=ut-base", "conversations.list", "--limit", "5"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			method, _, opts, err := parseAPIArgs(test.args)
+			if err != nil {
+				t.Fatalf("parse failed: %v", err)
+			}
+			if method != "conversations.list" {
+				t.Fatalf("method = %q", method)
+			}
+			if opts.Account != "ut-base" {
+				t.Fatalf("account = %q", opts.Account)
+			}
+			if opts.Limit != 5 {
+				t.Fatalf("limit = %d", opts.Limit)
+			}
+		})
+	}
+}
+
 func TestParseAPIArgsSafetyFlags(t *testing.T) {
 	_, _, opts, err := parseAPIArgs([]string{"chat.postMessage", "-a", "personal", "--yes"})
 	if err != nil {
@@ -167,6 +195,16 @@ func TestParseAPIArgsErrors(t *testing.T) {
 
 	_, _, _, err = parseAPIArgs([]string{"method", "--flag", "--other"})
 	if err == nil || !strings.Contains(err.Error(), "requires a value") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	_, _, _, err = parseAPIArgs([]string{"-a", "ut-base"})
+	if err == nil || !strings.Contains(err.Error(), "method is required") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	_, _, _, err = parseAPIArgs([]string{"--account", "--raw", "method"})
+	if err == nil || !strings.Contains(err.Error(), "--account requires a value") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

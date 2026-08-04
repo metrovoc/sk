@@ -109,11 +109,39 @@ func parseAPIArgs(args []string) (string, map[string][]string, apiOptions, error
 		return "", nil, apiOptions{}, errors.New("method is required")
 	}
 
-	method := args[0]
 	params := map[string][]string{}
 	opts := apiOptions{Paginate: true}
+	methodIndex := 0
 
-	for i := 1; i < len(args); i++ {
+findMethod:
+	for methodIndex < len(args) {
+		arg := args[methodIndex]
+		switch {
+		case arg == "-a" || arg == "--account":
+			if methodIndex+1 >= len(args) || strings.HasPrefix(args[methodIndex+1], "-") {
+				return "", nil, apiOptions{}, errors.New("--account requires a value")
+			}
+			opts.Account = args[methodIndex+1]
+			if strings.TrimSpace(opts.Account) == "" {
+				return "", nil, apiOptions{}, errors.New("--account requires a value")
+			}
+			methodIndex += 2
+		case strings.HasPrefix(arg, "--account="):
+			opts.Account = strings.TrimPrefix(arg, "--account=")
+			if strings.TrimSpace(opts.Account) == "" {
+				return "", nil, apiOptions{}, errors.New("--account requires a value")
+			}
+			methodIndex++
+		default:
+			break findMethod
+		}
+	}
+	if methodIndex >= len(args) {
+		return "", nil, apiOptions{}, errors.New("method is required")
+	}
+	method := args[methodIndex]
+
+	for i := methodIndex + 1; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
 			return "", nil, apiOptions{}, errors.New("unexpected -- delimiter")
