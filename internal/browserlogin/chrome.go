@@ -5,11 +5,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,9 +32,8 @@ type Credentials struct {
 
 // ChromeOptions configures Chrome-assisted authentication.
 type ChromeOptions struct {
-	ProfileDir       string
-	Timeout          time.Duration
-	WaitForSelection func(context.Context) error
+	ProfileDir string
+	Timeout    time.Duration
 }
 
 type tokenCapture struct {
@@ -79,19 +80,70 @@ func Chrome(ctx context.Context, opts ChromeOptions) ([]Credentials, error) {
 	ctx, cancelTimeout := context.WithTimeout(ctx, timeout)
 	defer cancelTimeout()
 
-	allocatorOptions := append(chromedp.DefaultExecAllocatorOptions[:],
-		chromedp.UserDataDir(profileDir),
-		chromedp.Flag("headless", false),
-		chromedp.Flag("no-first-run", true),
-		chromedp.Flag("no-default-browser-check", true),
-	)
-	allocatorCtx, cancelAllocator := chromedp.NewExecAllocator(ctx, allocatorOptions...)
-	defer cancelAllocator()
-
-	browserCtx, cancelBrowser := chromedp.NewContext(allocatorCtx)
+	capture := newTokenCapture()
+	browserCtx, cancelBrowser, err := launchChrome(ctx, profileDir, capture)
+	if err != nil {
+		return nil, err
+	}
 	defer cancelBrowser()
 
-	capture := newTokenCapture()
+	if err := capture.waitUntilQuiet(browserCtx, time.Second); err != nil {
+		return nil, browserLoginWaitError(err)
+	}
+
+	captured, err := capture.stopAndWait(browserCtx)
+	if err != nil {
+		return nil, err
+	}
+	if len(captured) == 0 {
+		return nil, errors.New("no Slack credentials were detected; wait for the selected workspace to finish loading")
+	}
+
+	cookie, err := slackCookie(browserCtx)
+	if err != nil {
+		return nil, err
+	}
+
+	credentials := make([]Credentials, 0, len(captured))
+	for _, token := range captured {
+		credentials = append(credentials, Credentials{Token: token, Cookie: cookie})
+	}
+	return credentials, nil
+}
+
+func launchChrome(ctx context.Context, profileDir string, capture *tokenCapture) (context.Context, context.CancelFunc, error) {
+	var lastErr error
+	for range 3 {
+		debuggingPort, err := availableDebuggingPort()
+		if err != nil {
+			return nil, nil, err
+		}
+		allocatorOptions := []chromedp.ExecAllocatorOption{
+			chromedp.NoFirstRun,
+			chromedp.NoDefaultBrowserCheck,
+			chromedp.UserDataDir(profileDir),
+			chromedp.Flag("remote-debugging-address", "127.0.0.1"),
+			chromedp.Flag("remote-debugging-port", strconv.Itoa(debuggingPort)),
+		}
+		allocatorCtx, cancelAllocator := chromedp.NewExecAllocator(ctx, allocatorOptions...)
+		browserCtx, cancelBrowser := chromedp.NewContext(allocatorCtx)
+		listenForCredentials(browserCtx, capture)
+
+		if err := chromedp.Run(browserCtx, network.Enable(), chromedp.Navigate(slackClientURL)); err == nil {
+			return browserCtx, func() {
+				cancelBrowser()
+				cancelAllocator()
+			}, nil
+		} else {
+			lastErr = err
+		}
+		cancelBrowser()
+		cancelAllocator()
+	}
+	return nil, nil, fmt.Errorf("open Slack in Chrome after 3 attempts: %w", lastErr)
+}
+
+func listenForCredentials(browserCtx context.Context, capture *tokenCapture) {
 	chromedp.ListenTarget(browserCtx, func(event any) {
 		request, ok := event.(*network.EventRequestWillBeSent)
 		if !ok || request.Request == nil || !isSlackCredentialURL(request.Request.URL) {
@@ -120,37 +172,18 @@ func Chrome(ctx context.Context, opts ChromeOptions) ([]Credentials, error) {
 			capture.finishFallback(tokenFromRequest(rawURL, postData, headers), err)
 		}()
 	})
+}
 
-	if err := chromedp.Run(browserCtx, network.Enable(), chromedp.Navigate(slackClientURL)); err != nil {
-		return nil, fmt.Errorf("open Slack in Chrome: %w", err)
-	}
-
-	if opts.WaitForSelection != nil {
-		if err := opts.WaitForSelection(browserCtx); err != nil {
-			return nil, err
-		}
-	} else if err := capture.waitForFirst(browserCtx); err != nil {
-		return nil, browserLoginWaitError(err)
-	}
-
-	captured, err := capture.stopAndWait(browserCtx)
+func availableDebuggingPort() (int, error) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return nil, err
+		return 0, fmt.Errorf("allocate Chrome debugging port: %w", err)
 	}
-	if len(captured) == 0 {
-		return nil, errors.New("no Slack credentials were detected; wait for the selected workspace to finish loading before confirming")
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		return 0, fmt.Errorf("release Chrome debugging port: %w", err)
 	}
-
-	cookie, err := slackCookie(browserCtx)
-	if err != nil {
-		return nil, err
-	}
-
-	credentials := make([]Credentials, 0, len(captured))
-	for _, token := range captured {
-		credentials = append(credentials, Credentials{Token: token, Cookie: cookie})
-	}
-	return credentials, nil
+	return port, nil
 }
 
 func newTokenCapture() *tokenCapture {
@@ -210,18 +243,46 @@ func (capture *tokenCapture) finishFallback(token string, err error) {
 	}
 }
 
-func (capture *tokenCapture) waitForFirst(ctx context.Context) error {
+func (capture *tokenCapture) waitUntilQuiet(ctx context.Context, quietPeriod time.Duration) error {
+	if quietPeriod <= 0 {
+		quietPeriod = time.Second
+	}
+
+	var timer *time.Timer
+	var quiet <-chan time.Time
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+
 	for {
 		capture.mu.Lock()
 		hasToken := len(capture.tokens) > 0
 		capture.mu.Unlock()
-		if hasToken {
-			return nil
+		if hasToken && timer == nil {
+			timer = time.NewTimer(quietPeriod)
+			quiet = timer.C
 		}
+
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-capture.changed:
+			if timer == nil {
+				timer = time.NewTimer(quietPeriod)
+				quiet = timer.C
+				continue
+			}
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(quietPeriod)
+		case <-quiet:
+			return nil
 		}
 	}
 }

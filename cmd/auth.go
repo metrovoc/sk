@@ -2,11 +2,10 @@ package cmd
 
 import (
 	"bufio"
-	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -242,6 +241,7 @@ func init() {
 }
 
 var captureChromeCredentials = browserlogin.Chrome
+var authenticateBrowserCredential = authenticate
 
 func browserLogin(cmd *cobra.Command, browser string) error {
 	if !strings.EqualFold(browser, "chrome") {
@@ -256,19 +256,19 @@ func browserLogin(cmd *cobra.Command, browser string) error {
 	}
 
 	out := cmd.OutOrStdout()
-	fmt.Fprintln(out, "Opening Slack in Chrome. Sign in and select the workspace you want to add.")
-	profileDir, err := browserlogin.DefaultChromeProfileDir()
+	fmt.Fprintln(out, "Opening Slack in Chrome. Sign in and open the workspace you want to add.")
+	account, err := resolveAccount(cmd)
 	if err != nil {
 		return err
 	}
+	profileDir, err := browserProfileDir(account)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "Waiting for Slack to finish signing in and capture the workspace automatically...")
 	captured, err := captureChromeCredentials(cmd.Context(), browserlogin.ChromeOptions{
 		ProfileDir: profileDir,
 		Timeout:    timeout,
-		WaitForSelection: func(ctx context.Context) error {
-			fmt.Fprintln(out, "In Chrome, open the Slack workspace you want to add and wait for it to finish loading.")
-			fmt.Fprint(out, "Press Enter here to capture the selected workspace: ")
-			return waitForEnter(ctx, cmd.InOrStdin())
-		},
 	})
 	if err != nil {
 		return err
@@ -276,7 +276,7 @@ func browserLogin(cmd *cobra.Command, browser string) error {
 
 	candidates := make([]auth.Credentials, 0, len(captured))
 	for _, candidate := range captured {
-		creds, err := authenticate(cmd, auth.Credentials{Token: candidate.Token, Cookie: candidate.Cookie})
+		creds, err := authenticateBrowserCredential(cmd, auth.Credentials{Token: candidate.Token, Cookie: candidate.Cookie})
 		if err != nil {
 			continue
 		}
@@ -293,29 +293,19 @@ func browserLogin(cmd *cobra.Command, browser string) error {
 	return saveAuthenticated(cmd, selected)
 }
 
-func waitForEnter(ctx context.Context, input io.Reader) error {
-	result := make(chan error, 1)
-	go func() {
-		_, err := bufio.NewReader(input).ReadString('\n')
-		result <- err
-	}()
-
-	select {
-	case <-ctx.Done():
-		return browserSelectionWaitError(ctx.Err())
-	case err := <-result:
-		if err != nil {
-			return fmt.Errorf("read browser login confirmation: %w", err)
-		}
-		return nil
+func browserProfileDir(account string) (string, error) {
+	profileDir, err := browserlogin.DefaultChromeProfileDir()
+	if err != nil {
+		return "", err
 	}
-}
-
-func browserSelectionWaitError(err error) error {
-	if errors.Is(err, context.DeadlineExceeded) {
-		return errors.New("browser login timed out before workspace selection was confirmed")
+	if strings.TrimSpace(account) == "" {
+		return profileDir, nil
 	}
-	return err
+	account = auth.Slugify(account)
+	if account == "" {
+		return "", errors.New("account name is required")
+	}
+	return filepath.Join(profileDir, "accounts", account), nil
 }
 
 func authenticateAndSave(cmd *cobra.Command, creds auth.Credentials) error {
@@ -412,9 +402,11 @@ func stringValue(v any) string {
 }
 
 func loginAccountName(cmd *cobra.Command, team string) (string, error) {
-	if account, changed, err := flagAccount(cmd); err != nil {
+	account, err := resolveAccount(cmd)
+	if err != nil {
 		return "", err
-	} else if changed {
+	}
+	if strings.TrimSpace(account) != "" {
 		name := auth.Slugify(account)
 		if name == "" {
 			return "", errors.New("account name is required")

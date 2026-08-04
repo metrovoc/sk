@@ -3,11 +3,13 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/metrovoc/sk/internal/auth"
+	"github.com/metrovoc/sk/internal/browserlogin"
+	"github.com/spf13/cobra"
 )
 
 func TestLoginAccountNameUsesExplicitAccountFlag(t *testing.T) {
@@ -31,26 +33,97 @@ func TestLoginAccountNameUsesExplicitAccountFlag(t *testing.T) {
 	}
 }
 
-func TestWaitForEnter(t *testing.T) {
-	if err := waitForEnter(context.Background(), bytes.NewBufferString("\n")); err != nil {
-		t.Fatalf("waitForEnter failed: %v", err)
+func TestLoginAccountNameUsesEnvironmentAccount(t *testing.T) {
+	t.Setenv("SK_ACCOUNT", "UT BASE Alias")
+
+	name, err := loginAccountName(testAccountCommand(t), "UT-BASE編集部")
+	if err != nil {
+		t.Fatalf("loginAccountName failed: %v", err)
+	}
+	if name != "ut-base-alias" {
+		t.Fatalf("unexpected account name: %q", name)
 	}
 }
 
-func TestWaitForEnterHonorsContext(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	err := waitForEnter(ctx, blockingReader{})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("waitForEnter error = %v, want context canceled", err)
+func TestBrowserProfileDirScopesNamedAccount(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	got, err := browserProfileDir("UT BASE/../Other")
+	if err != nil {
+		t.Fatalf("browserProfileDir failed: %v", err)
+	}
+	want := filepath.Join(home, ".sk", "browser", "chrome", "accounts", "ut-base-other")
+	if got != want {
+		t.Fatalf("browserProfileDir = %q, want %q", got, want)
 	}
 }
 
-type blockingReader struct{}
+func TestBrowserProfileDirKeepsLegacyDefault(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 
-func (blockingReader) Read([]byte) (int, error) {
-	time.Sleep(time.Second)
-	return 0, nil
+	got, err := browserProfileDir("")
+	if err != nil {
+		t.Fatalf("browserProfileDir failed: %v", err)
+	}
+	want := filepath.Join(home, ".sk", "browser", "chrome")
+	if got != want {
+		t.Fatalf("browserProfileDir = %q, want %q", got, want)
+	}
+}
+
+func TestBrowserProfileDirRejectsInvalidNamedAccount(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	if _, err := browserProfileDir("../"); err == nil {
+		t.Fatal("expected invalid account error")
+	}
+}
+
+func TestBrowserLoginCapturesAutomaticallyToNamedProfile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SK_ACCOUNT", "")
+
+	cmd := testAccountCommand(t)
+	cmd.Flags().Duration("browser-timeout", 5*time.Minute, "")
+	if err := cmd.Flags().Set("account", "ut-base"); err != nil {
+		t.Fatalf("set account flag failed: %v", err)
+	}
+	cmd.SetIn(bytes.NewBuffer(nil))
+	cmd.SetOut(&bytes.Buffer{})
+
+	previousCapture := captureChromeCredentials
+	previousAuthenticate := authenticateBrowserCredential
+	t.Cleanup(func() {
+		captureChromeCredentials = previousCapture
+		authenticateBrowserCredential = previousAuthenticate
+	})
+
+	captureChromeCredentials = func(_ context.Context, opts browserlogin.ChromeOptions) ([]browserlogin.Credentials, error) {
+		wantProfile := filepath.Join(home, ".sk", "browser", "chrome", "accounts", "ut-base")
+		if opts.ProfileDir != wantProfile {
+			t.Fatalf("profile dir = %q, want %q", opts.ProfileDir, wantProfile)
+		}
+		return []browserlogin.Credentials{{Token: "xoxc-1", Cookie: "xoxd-1"}}, nil
+	}
+	authenticateBrowserCredential = func(_ *cobra.Command, creds auth.Credentials) (auth.Credentials, error) {
+		creds.TeamName = "UT-BASE編集部"
+		creds.UserName = "member"
+		return creds, nil
+	}
+
+	if err := browserLogin(cmd, "chrome"); err != nil {
+		t.Fatalf("browserLogin failed: %v", err)
+	}
+	saved, err := auth.Load("ut-base")
+	if err != nil {
+		t.Fatalf("load saved account failed: %v", err)
+	}
+	if saved.TeamName != "UT-BASE編集部" {
+		t.Fatalf("saved team = %q", saved.TeamName)
+	}
 }
 
 func TestSelectBrowserWorkspaceReturnsOnlyCandidate(t *testing.T) {

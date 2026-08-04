@@ -53,13 +53,13 @@ sk download "https://files.slack.com/files-pri/T0123/file.pdf" -o ~/papers/
 
 `sk` uses a Slack browser session — no app installation or admin approval required.
 
-The browser-assisted flow opens Slack in a persistent Chrome profile managed by `sk`. Sign in normally, open the workspace you want to add, wait for it to finish loading, then press Enter in the terminal. `sk` captures session credentials from Slack API traffic, validates each detected workspace, and prompts you to choose when more than one workspace is available:
+The browser-assisted flow opens Slack in a persistent Chrome profile managed by `sk`. Sign in normally and open the workspace you want to add. Once Slack finishes loading, `sk` captures the session automatically, validates each detected workspace, and prompts you to choose only when more than one workspace is available:
 
 ```bash
 sk auth login --browser chrome
 ```
 
-The browser profile is stored in `~/.sk/browser/chrome`. The default login timeout is five minutes and can be changed with `--browser-timeout`.
+Named accounts use isolated browser profiles under `~/.sk/browser/chrome/accounts/<account>`, preventing one workspace login from replacing another. Logins without `-a` or `SK_ACCOUNT` keep using `~/.sk/browser/chrome`. The default login timeout is five minutes and can be changed with `--browser-timeout`.
 
 For manual login:
 

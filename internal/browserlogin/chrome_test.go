@@ -3,8 +3,10 @@ package browserlogin
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/chromedp/cdproto/network"
 )
@@ -73,6 +75,95 @@ func TestPostDataFromEntries(t *testing.T) {
 	got := postDataFromEntries([]*network.PostDataEntry{{Bytes: encoded}})
 	if got != "token=xoxc-123-456" {
 		t.Fatalf("postDataFromEntries = %q", got)
+	}
+}
+
+func TestAvailableDebuggingPortIsNonZero(t *testing.T) {
+	port, err := availableDebuggingPort()
+	if err != nil {
+		t.Fatalf("availableDebuggingPort failed: %v", err)
+	}
+	if port <= 0 {
+		t.Fatalf("availableDebuggingPort = %d", port)
+	}
+}
+
+func TestTokenCaptureStopAndWaitDrainsPendingFallback(t *testing.T) {
+	capture := newTokenCapture()
+	capture.add("xoxc-workspace-1")
+	if !capture.beginFallback() {
+		t.Fatal("beginFallback returned false")
+	}
+
+	if err := capture.waitUntilQuiet(context.Background(), time.Millisecond); err != nil {
+		t.Fatalf("waitUntilQuiet failed: %v", err)
+	}
+
+	type stopResult struct {
+		tokens []string
+		err    error
+	}
+	result := make(chan stopResult, 1)
+	go func() {
+		tokens, err := capture.stopAndWait(context.Background())
+		result <- stopResult{tokens: tokens, err: err}
+	}()
+
+	select {
+	case got := <-result:
+		t.Fatalf("stopAndWait returned while fallback was pending: %#v", got)
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	capture.finishFallback("xoxc-workspace-2", nil)
+	var got stopResult
+	select {
+	case got = <-result:
+	case <-time.After(time.Second):
+		t.Fatal("stopAndWait did not finish after fallback settled")
+	}
+	if got.err != nil {
+		t.Fatalf("stopAndWait failed: %v", got.err)
+	}
+	want := []string{"xoxc-workspace-1", "xoxc-workspace-2"}
+	if !reflect.DeepEqual(got.tokens, want) {
+		t.Fatalf("captured tokens = %#v, want %#v", got.tokens, want)
+	}
+}
+
+func TestTokenCaptureWaitUntilQuietHonorsContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := newTokenCapture().waitUntilQuiet(ctx, time.Millisecond)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("waitUntilQuiet error = %v, want context canceled", err)
+	}
+}
+
+func TestTokenCaptureWaitUntilQuietResetsForNewToken(t *testing.T) {
+	capture := newTokenCapture()
+	capture.add("xoxc-workspace-1")
+
+	result := make(chan error, 1)
+	go func() {
+		result <- capture.waitUntilQuiet(context.Background(), 100*time.Millisecond)
+	}()
+
+	time.Sleep(60 * time.Millisecond)
+	capture.add("xoxc-workspace-2")
+	select {
+	case err := <-result:
+		t.Fatalf("waitUntilQuiet returned before the reset quiet period: %v", err)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("waitUntilQuiet failed: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("waitUntilQuiet did not finish after the reset quiet period")
 	}
 }
 
