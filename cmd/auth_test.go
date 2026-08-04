@@ -2,7 +2,10 @@ package cmd
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/metrovoc/sk/internal/auth"
 )
@@ -26,6 +29,28 @@ func TestLoginAccountNameUsesExplicitAccountFlag(t *testing.T) {
 	if name != "personal" {
 		t.Fatalf("unexpected account name: %q", name)
 	}
+}
+
+func TestWaitForEnter(t *testing.T) {
+	if err := waitForEnter(context.Background(), bytes.NewBufferString("\n")); err != nil {
+		t.Fatalf("waitForEnter failed: %v", err)
+	}
+}
+
+func TestWaitForEnterHonorsContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := waitForEnter(ctx, blockingReader{})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("waitForEnter error = %v, want context canceled", err)
+	}
+}
+
+type blockingReader struct{}
+
+func (blockingReader) Read([]byte) (int, error) {
+	time.Sleep(time.Second)
+	return 0, nil
 }
 
 func TestSelectBrowserWorkspaceReturnsOnlyCandidate(t *testing.T) {

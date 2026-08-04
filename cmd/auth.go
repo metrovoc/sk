@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -262,6 +264,11 @@ func browserLogin(cmd *cobra.Command, browser string) error {
 	captured, err := captureChromeCredentials(cmd.Context(), browserlogin.ChromeOptions{
 		ProfileDir: profileDir,
 		Timeout:    timeout,
+		WaitForSelection: func(ctx context.Context) error {
+			fmt.Fprintln(out, "In Chrome, open the Slack workspace you want to add and wait for it to finish loading.")
+			fmt.Fprint(out, "Press Enter here to capture the selected workspace: ")
+			return waitForEnter(ctx, cmd.InOrStdin())
+		},
 	})
 	if err != nil {
 		return err
@@ -284,6 +291,31 @@ func browserLogin(cmd *cobra.Command, browser string) error {
 		return err
 	}
 	return saveAuthenticated(cmd, selected)
+}
+
+func waitForEnter(ctx context.Context, input io.Reader) error {
+	result := make(chan error, 1)
+	go func() {
+		_, err := bufio.NewReader(input).ReadString('\n')
+		result <- err
+	}()
+
+	select {
+	case <-ctx.Done():
+		return browserSelectionWaitError(ctx.Err())
+	case err := <-result:
+		if err != nil {
+			return fmt.Errorf("read browser login confirmation: %w", err)
+		}
+		return nil
+	}
+}
+
+func browserSelectionWaitError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.New("browser login timed out before workspace selection was confirmed")
+	}
+	return err
 }
 
 func authenticateAndSave(cmd *cobra.Command, creds auth.Credentials) error {

@@ -2,6 +2,7 @@ package browserlogin
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/chromedp/cdproto/network"
@@ -28,15 +30,19 @@ type Credentials struct {
 
 // ChromeOptions configures Chrome-assisted authentication.
 type ChromeOptions struct {
-	ProfileDir string
-	Timeout    time.Duration
+	ProfileDir       string
+	Timeout          time.Duration
+	WaitForSelection func(context.Context) error
 }
 
-type interceptedRequest struct {
-	id          network.RequestID
-	rawURL      string
-	headers     network.Headers
-	hasPostData bool
+type tokenCapture struct {
+	mu        sync.Mutex
+	accepting bool
+	tokens    map[string]struct{}
+	pending   int
+	idle      chan struct{}
+	changed   chan struct{}
+	firstErr  error
 }
 
 // DefaultChromeProfileDir returns the persistent Chrome profile managed by sk.
@@ -85,33 +91,54 @@ func Chrome(ctx context.Context, opts ChromeOptions) ([]Credentials, error) {
 	browserCtx, cancelBrowser := chromedp.NewContext(allocatorCtx)
 	defer cancelBrowser()
 
-	requests := make(chan interceptedRequest, 64)
+	capture := newTokenCapture()
 	chromedp.ListenTarget(browserCtx, func(event any) {
 		request, ok := event.(*network.EventRequestWillBeSent)
-		if !ok || !isSlackAPIURL(request.Request.URL) {
+		if !ok || request.Request == nil || !isSlackCredentialURL(request.Request.URL) {
 			return
 		}
-		select {
-		case requests <- interceptedRequest{
-			id:          request.RequestID,
-			rawURL:      request.Request.URL,
-			headers:     request.Request.Headers,
-			hasPostData: request.Request.HasPostData,
-		}:
-		default:
+
+		postData := postDataFromEntries(request.Request.PostDataEntries)
+		if token := tokenFromRequest(request.Request.URL, postData, request.Request.Headers); token != "" {
+			capture.add(token)
+			return
 		}
+		if !request.Request.HasPostData || len(request.Request.PostDataEntries) > 0 || !capture.beginFallback() {
+			return
+		}
+
+		requestID := request.RequestID
+		rawURL := request.Request.URL
+		headers := request.Request.Headers
+		go func() {
+			var postData string
+			err := chromedp.Run(browserCtx, chromedp.ActionFunc(func(ctx context.Context) error {
+				var err error
+				postData, err = network.GetRequestPostData(requestID).Do(ctx)
+				return err
+			}))
+			capture.finishFallback(tokenFromRequest(rawURL, postData, headers), err)
+		}()
 	})
 
 	if err := chromedp.Run(browserCtx, network.Enable(), chromedp.Navigate(slackClientURL)); err != nil {
 		return nil, fmt.Errorf("open Slack in Chrome: %w", err)
 	}
 
-	captured, err := collectTokens(browserCtx, requests, 2*time.Second)
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, errors.New("browser login timed out before Slack credentials were detected")
+	if opts.WaitForSelection != nil {
+		if err := opts.WaitForSelection(browserCtx); err != nil {
+			return nil, err
 		}
+	} else if err := capture.waitForFirst(browserCtx); err != nil {
+		return nil, browserLoginWaitError(err)
+	}
+
+	captured, err := capture.stopAndWait(browserCtx)
+	if err != nil {
 		return nil, err
+	}
+	if len(captured) == 0 {
+		return nil, errors.New("no Slack credentials were detected; wait for the selected workspace to finish loading before confirming")
 	}
 
 	cookie, err := slackCookie(browserCtx)
@@ -126,53 +153,116 @@ func Chrome(ctx context.Context, opts ChromeOptions) ([]Credentials, error) {
 	return credentials, nil
 }
 
-func collectTokens(ctx context.Context, incoming <-chan interceptedRequest, settle time.Duration) ([]string, error) {
-	seen := make(map[string]struct{})
-	var timer *time.Timer
-	var timerC <-chan time.Time
+func newTokenCapture() *tokenCapture {
+	idle := make(chan struct{})
+	close(idle)
+	return &tokenCapture{
+		accepting: true,
+		tokens:    make(map[string]struct{}),
+		idle:      idle,
+		changed:   make(chan struct{}, 1),
+	}
+}
 
+func (capture *tokenCapture) add(token string) {
+	if token == "" {
+		return
+	}
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	if !capture.accepting {
+		return
+	}
+	if _, exists := capture.tokens[token]; exists {
+		return
+	}
+	capture.tokens[token] = struct{}{}
+	capture.notify()
+}
+
+func (capture *tokenCapture) beginFallback() bool {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	if !capture.accepting {
+		return false
+	}
+	if capture.pending == 0 {
+		capture.idle = make(chan struct{})
+	}
+	capture.pending++
+	return true
+}
+
+func (capture *tokenCapture) finishFallback(token string, err error) {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	if token != "" {
+		if _, exists := capture.tokens[token]; !exists {
+			capture.tokens[token] = struct{}{}
+			capture.notify()
+		}
+	} else if err != nil && capture.firstErr == nil {
+		capture.firstErr = err
+	}
+	capture.pending--
+	if capture.pending == 0 {
+		close(capture.idle)
+	}
+}
+
+func (capture *tokenCapture) waitForFirst(ctx context.Context) error {
 	for {
+		capture.mu.Lock()
+		hasToken := len(capture.tokens) > 0
+		capture.mu.Unlock()
+		if hasToken {
+			return nil
+		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
-		case request := <-incoming:
-			postData := ""
-			if request.hasPostData {
-				_ = chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
-					var err error
-					postData, err = network.GetRequestPostData(request.id).Do(ctx)
-					return err
-				}))
-			}
-			token := tokenFromRequest(request.rawURL, postData, request.headers)
-			if token == "" {
-				continue
-			}
-			if _, exists := seen[token]; exists {
-				continue
-			}
-			seen[token] = struct{}{}
-			if timer == nil {
-				timer = time.NewTimer(settle)
-				timerC = timer.C
-			} else {
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
-				timer.Reset(settle)
-			}
-		case <-timerC:
-			values := make([]string, 0, len(seen))
-			for token := range seen {
-				values = append(values, token)
-			}
-			sort.Strings(values)
-			return values, nil
+			return ctx.Err()
+		case <-capture.changed:
 		}
 	}
+}
+
+func (capture *tokenCapture) stopAndWait(ctx context.Context) ([]string, error) {
+	capture.mu.Lock()
+	capture.accepting = false
+	idle := capture.idle
+	capture.mu.Unlock()
+
+	select {
+	case <-ctx.Done():
+		return nil, browserLoginWaitError(ctx.Err())
+	case <-idle:
+	}
+
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	values := make([]string, 0, len(capture.tokens))
+	for token := range capture.tokens {
+		values = append(values, token)
+	}
+	sort.Strings(values)
+	if len(values) == 0 && capture.firstErr != nil {
+		return nil, fmt.Errorf("read Slack request data: %w", capture.firstErr)
+	}
+	return values, nil
+}
+
+func (capture *tokenCapture) notify() {
+	select {
+	case capture.changed <- struct{}{}:
+	default:
+	}
+}
+
+func browserLoginWaitError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.New("browser login timed out before Slack credentials were confirmed")
+	}
+	return err
 }
 
 func slackCookie(ctx context.Context) (string, error) {
@@ -196,13 +286,36 @@ func slackCookie(ctx context.Context) (string, error) {
 	return "", errors.New("Slack d cookie was not found in the browser session")
 }
 
-func isSlackAPIURL(rawURL string) bool {
+func isSlackCredentialURL(rawURL string) bool {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
 		return false
 	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "https" && scheme != "wss" {
+		return false
+	}
 	host := strings.ToLower(parsed.Hostname())
-	return (host == "slack.com" || strings.HasSuffix(host, ".slack.com")) && strings.Contains(parsed.Path, "/api/")
+	if host != "slack.com" && !strings.HasSuffix(host, ".slack.com") {
+		return false
+	}
+	return scheme == "wss" || strings.Contains(parsed.Path, "/api/") || strings.Contains(parsed.Path, "/cache/")
+}
+
+func postDataFromEntries(entries []*network.PostDataEntry) string {
+	var body strings.Builder
+	for _, entry := range entries {
+		if entry == nil || entry.Bytes == "" {
+			continue
+		}
+		decoded, err := base64.StdEncoding.DecodeString(entry.Bytes)
+		if err != nil {
+			body.WriteString(entry.Bytes)
+			continue
+		}
+		body.Write(decoded)
+	}
+	return body.String()
 }
 
 func tokenFromRequest(rawURL, postData string, headers network.Headers) string {
