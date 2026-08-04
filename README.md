@@ -13,7 +13,8 @@ go install github.com/metrovoc/sk@latest
 ### Auth
 
 ```bash
-sk auth login    # store xoxc token + xoxd cookie
+sk auth login --browser chrome  # open Slack and capture credentials automatically
+sk auth login                   # manually enter xoxc token + xoxd cookie
 sk auth status   # verify credentials
 sk auth logout   # delete stored credentials
 ```
@@ -50,7 +51,17 @@ sk download "https://files.slack.com/files-pri/T0123/file.pdf" -o ~/papers/
 
 ## How auth works
 
-`sk` uses your existing Slack browser session — no app installation, no admin approval, invisible to other workspace members.
+`sk` uses a Slack browser session — no app installation or admin approval required.
+
+The browser-assisted flow opens Slack in a persistent Chrome profile managed by `sk`. Sign in normally; `sk` captures the session credentials from Slack API traffic, validates each detected workspace, and prompts you to choose when more than one workspace is available:
+
+```bash
+sk auth login --browser chrome
+```
+
+The browser profile is stored in `~/.sk/browser/chrome`. The default login timeout is five minutes and can be changed with `--browser-timeout`.
+
+For manual login:
 
 1. Open Slack in browser → DevTools (F12)
 2. Network tab → find any API request → copy `token` value (`xoxc-...`)

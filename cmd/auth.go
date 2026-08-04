@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/metrovoc/sk/internal/api"
 	"github.com/metrovoc/sk/internal/auth"
+	"github.com/metrovoc/sk/internal/browserlogin"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -23,6 +26,12 @@ var authLoginCmd = &cobra.Command{
 	Short: "Log in and store credentials",
 	Long: `Store Slack browser session credentials.
 
+Recommended:
+  sk auth login --browser chrome
+
+This opens Slack in a Chrome profile managed by sk and captures credentials
+automatically after you sign in. To enter credentials manually:
+
 How to get your tokens:
   1. Open Slack in browser → DevTools (F12)
   2. Network tab → find any API request → copy token value (xoxc-...)
@@ -30,6 +39,14 @@ How to get your tokens:
 
 Credentials are stored in ~/.sk/accounts/*.json (mode 0600).`,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		browser, err := cmd.Flags().GetString("browser")
+		if err != nil {
+			return err
+		}
+		if browser != "" {
+			return browserLogin(cmd, browser)
+		}
+
 		out := cmd.OutOrStdout()
 		fmt.Fprintln(out, "To authenticate, open Slack in your browser and get:")
 		fmt.Fprintln(out, "1) xoxc token from Local Storage -> key: token")
@@ -53,32 +70,7 @@ Credentials are stored in ~/.sk/accounts/*.json (mode 0600).`,
 			return errors.New("cookie must start with xoxd-")
 		}
 
-		creds := auth.Credentials{Token: token, Cookie: cookie}
-		client := api.NewClient(creds)
-		resp, err := client.Call(cmd.Context(), "auth.test", nil, api.CallOptions{Paginate: false})
-		if err != nil {
-			return err
-		}
-
-		creds.TeamName = stringValue(resp["team"])
-		creds.TeamID = stringValue(resp["team_id"])
-		creds.UserName = stringValue(resp["user"])
-		creds.UserID = stringValue(resp["user_id"])
-
-		name, err := loginAccountName(cmd, creds.TeamName)
-		if err != nil {
-			return err
-		}
-
-		if err := auth.Save(name, creds); err != nil {
-			return err
-		}
-		if err := auth.SetCurrent(name); err != nil {
-			return err
-		}
-
-		fmt.Fprintf(out, "Logged in as %s on %s (account: %s).\n", fallbackString(creds.UserName, "unknown user"), fallbackString(creds.TeamName, "unknown team"), name)
-		return nil
+		return authenticateAndSave(cmd, auth.Credentials{Token: token, Cookie: cookie})
 	},
 }
 
@@ -238,11 +230,118 @@ var authLogoutCmd = &cobra.Command{
 }
 
 func init() {
+	authLoginCmd.Flags().String("browser", "", "capture credentials from a browser session (supported: chrome)")
+	authLoginCmd.Flags().Duration("browser-timeout", 5*time.Minute, "maximum time to wait for browser login")
 	authCmd.AddCommand(authLoginCmd)
 	authCmd.AddCommand(authListCmd)
 	authCmd.AddCommand(authSwitchCmd)
 	authCmd.AddCommand(authStatusCmd)
 	authCmd.AddCommand(authLogoutCmd)
+}
+
+var captureChromeCredentials = browserlogin.Chrome
+
+func browserLogin(cmd *cobra.Command, browser string) error {
+	if !strings.EqualFold(browser, "chrome") {
+		return fmt.Errorf("unsupported browser %q; supported browser: chrome", browser)
+	}
+	timeout, err := cmd.Flags().GetDuration("browser-timeout")
+	if err != nil {
+		return err
+	}
+	if timeout <= 0 {
+		return errors.New("--browser-timeout must be greater than zero")
+	}
+
+	out := cmd.OutOrStdout()
+	fmt.Fprintln(out, "Opening Slack in Chrome. Sign in and select the workspace you want to add.")
+	profileDir, err := browserlogin.DefaultChromeProfileDir()
+	if err != nil {
+		return err
+	}
+	captured, err := captureChromeCredentials(cmd.Context(), browserlogin.ChromeOptions{
+		ProfileDir: profileDir,
+		Timeout:    timeout,
+	})
+	if err != nil {
+		return err
+	}
+
+	candidates := make([]auth.Credentials, 0, len(captured))
+	for _, candidate := range captured {
+		creds, err := authenticate(cmd, auth.Credentials{Token: candidate.Token, Cookie: candidate.Cookie})
+		if err != nil {
+			continue
+		}
+		candidates = append(candidates, creds)
+	}
+	if len(candidates) == 0 {
+		return errors.New("Slack credentials were detected but none passed auth.test")
+	}
+
+	selected, err := selectBrowserWorkspace(cmd, candidates)
+	if err != nil {
+		return err
+	}
+	return saveAuthenticated(cmd, selected)
+}
+
+func authenticateAndSave(cmd *cobra.Command, creds auth.Credentials) error {
+	authenticated, err := authenticate(cmd, creds)
+	if err != nil {
+		return err
+	}
+	return saveAuthenticated(cmd, authenticated)
+}
+
+func authenticate(cmd *cobra.Command, creds auth.Credentials) (auth.Credentials, error) {
+	client := api.NewClient(creds)
+	resp, err := client.Call(cmd.Context(), "auth.test", nil, api.CallOptions{Paginate: false})
+	if err != nil {
+		return auth.Credentials{}, err
+	}
+	creds.TeamName = stringValue(resp["team"])
+	creds.TeamID = stringValue(resp["team_id"])
+	creds.UserName = stringValue(resp["user"])
+	creds.UserID = stringValue(resp["user_id"])
+	return creds, nil
+}
+
+func saveAuthenticated(cmd *cobra.Command, creds auth.Credentials) error {
+	name, err := loginAccountName(cmd, creds.TeamName)
+	if err != nil {
+		return err
+	}
+	if err := auth.Save(name, creds); err != nil {
+		return err
+	}
+	if err := auth.SetCurrent(name); err != nil {
+		return err
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "Logged in as %s on %s (account: %s).\n", fallbackString(creds.UserName, "unknown user"), fallbackString(creds.TeamName, "unknown team"), name)
+	return nil
+}
+
+func selectBrowserWorkspace(cmd *cobra.Command, candidates []auth.Credentials) (auth.Credentials, error) {
+	if len(candidates) == 1 {
+		return candidates[0], nil
+	}
+	out := cmd.OutOrStdout()
+	fmt.Fprintln(out, "Slack workspaces detected:")
+	for index, candidate := range candidates {
+		fmt.Fprintf(out, "  %d. %s (%s)\n", index+1, fallbackString(candidate.TeamName, candidate.TeamID), fallbackString(candidate.UserName, candidate.UserID))
+	}
+	fmt.Fprint(out, "Select workspace: ")
+	reader := bufio.NewReader(cmd.InOrStdin())
+	value, err := reader.ReadString('\n')
+	if err != nil {
+		return auth.Credentials{}, err
+	}
+	selection, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || selection < 1 || selection > len(candidates) {
+		return auth.Credentials{}, fmt.Errorf("workspace selection must be between 1 and %d", len(candidates))
+	}
+	return candidates[selection-1], nil
 }
 
 func prompt(label string) (string, error) {

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/metrovoc/sk/internal/auth"
@@ -24,6 +25,41 @@ func TestLoginAccountNameUsesExplicitAccountFlag(t *testing.T) {
 	}
 	if name != "personal" {
 		t.Fatalf("unexpected account name: %q", name)
+	}
+}
+
+func TestSelectBrowserWorkspaceReturnsOnlyCandidate(t *testing.T) {
+	want := auth.Credentials{TeamName: "Acme"}
+	got, err := selectBrowserWorkspace(testAccountCommand(t), []auth.Credentials{want})
+	if err != nil {
+		t.Fatalf("selectBrowserWorkspace failed: %v", err)
+	}
+	if got.TeamName != want.TeamName {
+		t.Fatalf("selected %q, want %q", got.TeamName, want.TeamName)
+	}
+}
+
+func TestSelectBrowserWorkspacePromptsForMultipleCandidates(t *testing.T) {
+	cmd := testAccountCommand(t)
+	cmd.SetIn(bytes.NewBufferString("2\n"))
+	cmd.SetOut(&bytes.Buffer{})
+	candidates := []auth.Credentials{{TeamName: "One"}, {TeamName: "Two"}}
+	got, err := selectBrowserWorkspace(cmd, candidates)
+	if err != nil {
+		t.Fatalf("selectBrowserWorkspace failed: %v", err)
+	}
+	if got.TeamName != "Two" {
+		t.Fatalf("selected %q, want Two", got.TeamName)
+	}
+}
+
+func TestSelectBrowserWorkspaceRejectsInvalidSelection(t *testing.T) {
+	cmd := testAccountCommand(t)
+	cmd.SetIn(bytes.NewBufferString("3\n"))
+	cmd.SetOut(&bytes.Buffer{})
+	_, err := selectBrowserWorkspace(cmd, []auth.Credentials{{TeamName: "One"}, {TeamName: "Two"}})
+	if err == nil {
+		t.Fatal("expected invalid selection error")
 	}
 }
 

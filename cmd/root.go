@@ -10,9 +10,14 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var Version = version()
+// Version can be set at build time with -ldflags. Tagged module builds fall
+// back to the version recorded in Go build information.
+var Version = "dev"
 
 func version() string {
+	if Version != "" && Version != "dev" {
+		return Version
+	}
 	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "(devel)" {
 		return info.Main.Version
 	}
@@ -27,13 +32,14 @@ var rootCmd = &cobra.Command{
 Authenticates with browser session tokens (xoxc + xoxd).
 No Slack App installation required.
 
-  sk auth login                          Store credentials
+  sk auth login --browser chrome         Sign in through Chrome
+  sk auth login                          Enter credentials manually
   sk api conversations.list              List channels
   sk api conversations.history --channel C123 --limit 10
   sk download <file_url> -o ./file.pdf   Download file
 
 Docs: https://github.com/metrovoc/sk`,
-	Version:       Version,
+	Version:       version(),
 	SilenceUsage:  true,
 	SilenceErrors: true,
 }
