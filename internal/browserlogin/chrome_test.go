@@ -200,3 +200,24 @@ func TestTokenCaptureKeepsDelayedWorkspace(t *testing.T) {
 		t.Fatalf("captured tokens = %#v, want %#v", got, want)
 	}
 }
+
+func TestTokenCaptureIgnoresRejectedTokens(t *testing.T) {
+	capture := newTokenCapture()
+	capture.add("xoxc-stale")
+	if _, err := capture.stopAndWait(context.Background()); err != nil {
+		t.Fatalf("stopAndWait failed: %v", err)
+	}
+
+	capture.reject([]string{"xoxc-stale"})
+	capture.add("xoxc-stale")
+	capture.add("xoxc-fresh")
+
+	got, err := capture.stopAndWait(context.Background())
+	if err != nil {
+		t.Fatalf("stopAndWait failed: %v", err)
+	}
+	want := []string{"xoxc-fresh"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("captured tokens = %#v, want %#v", got, want)
+	}
+}
