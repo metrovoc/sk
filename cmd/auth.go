@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -269,6 +270,10 @@ func browserLogin(cmd *cobra.Command, browser string) error {
 	captured, err := captureChromeCredentials(cmd.Context(), browserlogin.ChromeOptions{
 		ProfileDir: profileDir,
 		Timeout:    timeout,
+		Validate: func(_ context.Context, candidate browserlogin.Credentials) bool {
+			_, err := authenticateBrowserCredential(cmd, auth.Credentials{Token: candidate.Token, Cookie: candidate.Cookie})
+			return err == nil
+		},
 	})
 	if err != nil {
 		return err

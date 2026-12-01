@@ -34,12 +34,17 @@ type Credentials struct {
 type ChromeOptions struct {
 	ProfileDir string
 	Timeout    time.Duration
+	// Validate, when set, filters captured credentials. Rejected tokens are
+	// ignored and capture continues until a valid one appears or Timeout ends,
+	// so a stale session left in the profile does not end the login early.
+	Validate func(context.Context, Credentials) bool
 }
 
 type tokenCapture struct {
 	mu        sync.Mutex
 	accepting bool
 	tokens    map[string]struct{}
+	rejected  map[string]struct{}
 	pending   int
 	idle      chan struct{}
 	changed   chan struct{}
@@ -87,28 +92,42 @@ func Chrome(ctx context.Context, opts ChromeOptions) ([]Credentials, error) {
 	}
 	defer cancelBrowser()
 
-	if err := capture.waitUntilQuiet(browserCtx, time.Second); err != nil {
-		return nil, browserLoginWaitError(err)
-	}
+	for {
+		if err := capture.waitUntilQuiet(browserCtx, time.Second); err != nil {
+			return nil, browserLoginWaitError(err)
+		}
 
-	captured, err := capture.stopAndWait(browserCtx)
-	if err != nil {
-		return nil, err
-	}
-	if len(captured) == 0 {
-		return nil, errors.New("no Slack credentials were detected; wait for the selected workspace to finish loading")
-	}
+		captured, err := capture.stopAndWait(browserCtx)
+		if err != nil {
+			return nil, err
+		}
+		if len(captured) == 0 {
+			if opts.Validate != nil {
+				capture.reject(nil)
+				continue
+			}
+			return nil, errors.New("no Slack credentials were detected; wait for the selected workspace to finish loading")
+		}
 
-	cookie, err := slackCookie(browserCtx)
-	if err != nil {
-		return nil, err
-	}
+		cookie, err := slackCookie(browserCtx)
+		if err != nil && opts.Validate == nil {
+			return nil, err
+		}
 
-	credentials := make([]Credentials, 0, len(captured))
-	for _, token := range captured {
-		credentials = append(credentials, Credentials{Token: token, Cookie: cookie})
+		credentials := make([]Credentials, 0, len(captured))
+		if err == nil {
+			for _, token := range captured {
+				creds := Credentials{Token: token, Cookie: cookie}
+				if opts.Validate == nil || opts.Validate(browserCtx, creds) {
+					credentials = append(credentials, creds)
+				}
+			}
+		}
+		if len(credentials) > 0 {
+			return credentials, nil
+		}
+		capture.reject(captured)
 	}
-	return credentials, nil
 }
 
 func launchChrome(ctx context.Context, profileDir string, capture *tokenCapture) (context.Context, context.CancelFunc, error) {
@@ -192,6 +211,7 @@ func newTokenCapture() *tokenCapture {
 	return &tokenCapture{
 		accepting: true,
 		tokens:    make(map[string]struct{}),
+		rejected:  make(map[string]struct{}),
 		idle:      idle,
 		changed:   make(chan struct{}, 1),
 	}
@@ -207,6 +227,9 @@ func (capture *tokenCapture) add(token string) {
 		return
 	}
 	if _, exists := capture.tokens[token]; exists {
+		return
+	}
+	if _, rejected := capture.rejected[token]; rejected {
 		return
 	}
 	capture.tokens[token] = struct{}{}
@@ -229,7 +252,8 @@ func (capture *tokenCapture) beginFallback() bool {
 func (capture *tokenCapture) finishFallback(token string, err error) {
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
-	if token != "" {
+	_, rejected := capture.rejected[token]
+	if token != "" && !rejected {
 		if _, exists := capture.tokens[token]; !exists {
 			capture.tokens[token] = struct{}{}
 			capture.notify()
@@ -310,6 +334,17 @@ func (capture *tokenCapture) stopAndWait(ctx context.Context) ([]string, error) 
 		return nil, fmt.Errorf("read Slack request data: %w", capture.firstErr)
 	}
 	return values, nil
+}
+
+// reject discards tokens that failed validation and resumes capturing new ones.
+func (capture *tokenCapture) reject(tokens []string) {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	for _, token := range tokens {
+		delete(capture.tokens, token)
+		capture.rejected[token] = struct{}{}
+	}
+	capture.accepting = true
 }
 
 func (capture *tokenCapture) notify() {
