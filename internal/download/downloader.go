@@ -29,17 +29,6 @@ func NewDownloader(creds auth.Credentials) *Downloader {
 		Timeout: 0,
 	}
 	hc := httpclient.New(creds, httpClient)
-	httpClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		host := strings.ToLower(req.URL.Hostname())
-		if isSlackHost(host) {
-			hc.AddAuthHeaders(req)
-		} else {
-			req.Header.Del("Authorization")
-			req.Header.Del("Cookie")
-		}
-		return nil
-	}
-
 	return &Downloader{creds: creds, client: hc}
 }
 
@@ -119,14 +108,6 @@ func resolveOutputPath(output string, filename string) (string, error) {
 		return filepath.Join(output, filename), nil
 	}
 	return output, nil
-}
-
-func isSlackHost(host string) bool {
-	host = strings.ToLower(strings.TrimSpace(host))
-	if host == "slack.com" {
-		return true
-	}
-	return strings.HasSuffix(host, ".slack.com")
 }
 
 type progressWriter struct {

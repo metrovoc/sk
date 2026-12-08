@@ -22,10 +22,28 @@ func New(creds auth.Credentials, httpClient *http.Client) *Client {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 60 * time.Second}
 	}
-	return &Client{Creds: creds, HTTP: httpClient, Sleep: sleepWithContext}
+	configured := *httpClient
+	client := &Client{Creds: creds, HTTP: &configured, Sleep: sleepWithContext}
+	configured.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		client.AddAuthHeaders(req)
+		if httpClient.CheckRedirect != nil {
+			return httpClient.CheckRedirect(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return client
 }
 
 func (c *Client) AddAuthHeaders(req *http.Request) {
+	host := strings.ToLower(req.URL.Hostname())
+	if req.URL.Scheme != "https" || (host != "slack.com" && !strings.HasSuffix(host, ".slack.com")) {
+		req.Header.Del("Authorization")
+		req.Header.Del("Cookie")
+		return
+	}
 	req.Header.Set("Authorization", "Bearer "+c.Creds.Token)
 	cookie := "d=" + c.Creds.Cookie
 	if dbd := strings.TrimSpace(c.Creds.DBD); dbd != "" {

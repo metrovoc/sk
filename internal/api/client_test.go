@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -184,5 +185,27 @@ func TestSlackError(t *testing.T) {
 	_, err := client.Call(context.Background(), "auth.test", nil, CallOptions{Paginate: false})
 	if err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+func TestSessionRejection(t *testing.T) {
+	for _, tc := range []struct {
+		status       int
+		method, body string
+		rejected     bool
+	}{
+		{401, "users.list", "", true}, {403, "auth.test", "", true},
+		{403, "users.list", "", false}, {200, "users.list", `{"ok":false,"error":"invalid_auth"}`, true},
+		{200, "users.list", `{"ok":false,"error":"missing_scope"}`, false},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.status)
+			w.Write([]byte(tc.body))
+		}))
+		_, err := newTestClient(server).Call(context.Background(), tc.method, nil, CallOptions{})
+		server.Close()
+		if err == nil || errors.Is(err, ErrSessionRejected) != tc.rejected {
+			t.Errorf("%+v: %v", tc, err)
+		}
 	}
 }

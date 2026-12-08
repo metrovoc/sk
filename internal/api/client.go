@@ -135,6 +135,16 @@ func (c *Client) callOnce(ctx context.Context, method string, params map[string]
 	}
 	defer resp.Body.Close()
 
+	switch resp.StatusCode {
+	case http.StatusUnauthorized:
+		return nil, fmt.Errorf("slack api http 401: %w", ErrSessionRejected)
+	case http.StatusForbidden:
+		if method == "auth.test" {
+			return nil, fmt.Errorf("slack api http 403: %w", ErrSessionRejected)
+		}
+		return nil, errors.New("slack api http 403: access denied")
+	}
+
 	payload, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
@@ -154,8 +164,14 @@ func (c *Client) callOnce(ctx context.Context, method string, params map[string]
 	return out, nil
 }
 
+var ErrSessionRejected = errors.New("Slack rejected the saved session")
+
 func slackError(resp map[string]any) error {
 	if errText, ok := resp["error"].(string); ok && errText != "" {
+		switch errText {
+		case "invalid_auth", "not_authed", "token_revoked", "token_expired":
+			return fmt.Errorf("slack api error: %s: %w", errText, ErrSessionRejected)
+		}
 		return fmt.Errorf("slack api error: %s", errText)
 	}
 	return errors.New("slack api error")

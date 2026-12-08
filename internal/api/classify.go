@@ -74,6 +74,9 @@ var dangerTokens = map[string]struct{}{
 
 var methodOverrides = map[string]OpLevel{
 	"users.lookupbyemail": OpRead,
+	"search.messages":     OpRead,
+	"search.files":        OpRead,
+	"search.all":          OpRead,
 }
 
 func ClassifyMethod(method string) OpLevel {

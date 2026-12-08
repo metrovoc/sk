@@ -57,7 +57,12 @@ Credentials are stored in ~/.sk/accounts/*.json (mode 0600).`,
 		fmt.Fprintln(out, "3) dbd cookie from Application -> Cookies -> dbd (optional, required by newer sessions)")
 		fmt.Fprintln(out, "Paste the values below.")
 
-		token, err := prompt("xoxc token")
+		input := cmd.InOrStdin()
+		reader := bufio.NewReader(input)
+		prompt := func(label string, required bool) (string, error) {
+			return readLoginValue(input, reader, out, label, required)
+		}
+		token, err := prompt("xoxc token", true)
 		if err != nil {
 			return err
 		}
@@ -65,7 +70,7 @@ Credentials are stored in ~/.sk/accounts/*.json (mode 0600).`,
 			return errors.New("token must start with xoxc-")
 		}
 
-		cookie, err := prompt("xoxd cookie")
+		cookie, err := prompt("xoxd cookie", true)
 		if err != nil {
 			return err
 		}
@@ -74,7 +79,7 @@ Credentials are stored in ~/.sk/accounts/*.json (mode 0600).`,
 			return errors.New("cookie must start with xoxd-")
 		}
 
-		dbd, err := promptOptional("dbd cookie (optional)")
+		dbd, err := prompt("dbd cookie (optional)", false)
 		if err != nil {
 			return err
 		}
@@ -172,7 +177,7 @@ var authStatusCmd = &cobra.Command{
 		client := api.NewClient(creds)
 		resp, err := client.Call(cmd.Context(), "auth.test", nil, api.CallOptions{Paginate: false})
 		if err != nil {
-			return err
+			return sessionError(err, account)
 		}
 
 		user := fallbackString(stringValue(resp["user"]), creds.UserName)
@@ -265,7 +270,7 @@ func browserLogin(cmd *cobra.Command, browser string) error {
 	}
 
 	out := cmd.OutOrStdout()
-	fmt.Fprintln(out, "Opening Slack in Chrome. Sign in and open the workspace you want to add.")
+	fmt.Fprintln(out, "Opening Slack in Chrome. After signing in, open your workspace in the original Slack tab.")
 	account, err := resolveAccount(cmd)
 	if err != nil {
 		return err
@@ -391,48 +396,24 @@ func selectBrowserWorkspace(cmd *cobra.Command, candidates []auth.Credentials) (
 	return candidates[selection-1], nil
 }
 
-func promptOptional(label string) (string, error) {
-	fmt.Fprintf(os.Stdout, "%s: ", label)
-	if term.IsTerminal(int(os.Stdin.Fd())) {
-		input, err := term.ReadPassword(int(os.Stdin.Fd()))
-		fmt.Fprintln(os.Stdout)
-		if err != nil {
-			return "", err
-		}
-		return strings.TrimSpace(string(input)), nil
+func readLoginValue(input io.Reader, reader *bufio.Reader, out io.Writer, label string, required bool) (string, error) {
+	fmt.Fprintf(out, "%s: ", label)
+	var text string
+	var err error
+	if file, ok := input.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
+		var data []byte
+		data, err = term.ReadPassword(int(file.Fd()))
+		fmt.Fprintln(out)
+		text = string(data)
+	} else {
+		text, err = reader.ReadString('\n')
 	}
-
-	reader := bufio.NewReader(os.Stdin)
-	text, err := reader.ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return "", err
 	}
-	return strings.TrimSpace(text), nil
-}
-
-func prompt(label string) (string, error) {
-	fmt.Fprintf(os.Stdout, "%s: ", label)
-	if term.IsTerminal(int(os.Stdin.Fd())) {
-		input, err := term.ReadPassword(int(os.Stdin.Fd()))
-		fmt.Fprintln(os.Stdout)
-		if err != nil {
-			return "", err
-		}
-		text := strings.TrimSpace(string(input))
-		if text == "" {
-			return "", errors.New("value is required")
-		}
-		return text, nil
-	}
-
-	reader := bufio.NewReader(os.Stdin)
-	text, err := reader.ReadString('\n')
-	if err != nil {
-		return "", err
-	}
 	text = strings.TrimSpace(text)
-	if text == "" {
-		return "", errors.New("value is required")
+	if required && text == "" {
+		return "", fmt.Errorf("%s is required", label)
 	}
 	return text, nil
 }
@@ -487,4 +468,18 @@ func fallbackString(value string, fallback string) string {
 		return fallback
 	}
 	return value
+}
+
+func sessionError(err error, account string) error {
+	if !errors.Is(err, api.ErrSessionRejected) {
+		return err
+	}
+	if account == "" {
+		account, _ = auth.Current()
+	}
+	command := "sk"
+	if name := auth.Slugify(account); name != "" {
+		command += " -a " + name
+	}
+	return fmt.Errorf("%w. Sign in again with %s auth login --browser chrome", err, command)
 }

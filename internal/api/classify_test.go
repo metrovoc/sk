@@ -26,6 +26,10 @@ func TestClassifyMethodKnown(t *testing.T) {
 	}{
 		{method: "conversations.list", want: OpRead},
 		{method: "users.info", want: OpRead},
+		{method: "search.messages", want: OpRead},
+		{method: "search.files", want: OpRead},
+		{method: "search.all", want: OpRead},
+		{method: "search.unknown", want: OpWrite},
 		{method: "chat.postMessage", want: OpWrite},
 		{method: "files.uploadV2", want: OpWrite},
 		{method: "chat.delete", want: OpDanger},
