@@ -103,14 +103,20 @@ func TestBrowserLoginCapturesAutomaticallyToNamedProfile(t *testing.T) {
 		authenticateBrowserCredential = previousAuthenticate
 	})
 
-	captureChromeCredentials = func(_ context.Context, opts browserlogin.ChromeOptions) ([]browserlogin.Credentials, error) {
+	calls := 0
+	captureChromeCredentials = func(ctx context.Context, opts browserlogin.ChromeOptions) ([]browserlogin.Credentials, error) {
 		wantProfile := filepath.Join(home, ".sk", "browser", "chrome", "accounts", "ut-base")
 		if opts.ProfileDir != wantProfile {
 			t.Fatalf("profile dir = %q, want %q", opts.ProfileDir, wantProfile)
 		}
-		return []browserlogin.Credentials{{Token: "xoxc-1", Cookie: "xoxd-1", DBD: "dbd-1"}}, nil
+		candidate := browserlogin.Credentials{Token: "xoxc-1", Cookie: "xoxd-1", DBD: "dbd-1"}
+		if !opts.Validate(ctx, candidate) {
+			t.Fatal("valid candidate rejected")
+		}
+		return []browserlogin.Credentials{candidate}, nil
 	}
 	authenticateBrowserCredential = func(_ context.Context, creds auth.Credentials) (auth.Credentials, error) {
+		calls++
 		creds.TeamName = "UT-BASE編集部"
 		creds.UserName = "member"
 		return creds, nil
@@ -118,6 +124,9 @@ func TestBrowserLoginCapturesAutomaticallyToNamedProfile(t *testing.T) {
 
 	if err := browserLogin(cmd, "chrome"); err != nil {
 		t.Fatalf("browserLogin failed: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("auth.test called %d times", calls)
 	}
 	saved, err := auth.Load("ut-base")
 	if err != nil {
