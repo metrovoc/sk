@@ -16,6 +16,7 @@ var errCredentialsNotFound = errors.New("credentials not found, run sk auth logi
 type Credentials struct {
 	Token    string `json:"token"`
 	Cookie   string `json:"cookie"`
+	DBD      string `json:"dbd,omitempty"`
 	TeamID   string `json:"team_id,omitempty"`
 	TeamName string `json:"team_name,omitempty"`
 	UserID   string `json:"user_id,omitempty"`

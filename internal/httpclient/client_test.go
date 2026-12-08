@@ -31,6 +31,21 @@ func TestAddAuthHeaders(t *testing.T) {
 	}
 }
 
+func TestAddAuthHeadersIncludesDBD(t *testing.T) {
+	creds := auth.Credentials{Token: "xoxc-test", Cookie: "xoxd-test", DBD: "dbd-value"}
+	client := New(creds, nil)
+
+	req, err := http.NewRequest(http.MethodGet, "https://example.com", nil)
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	client.AddAuthHeaders(req)
+
+	if req.Header.Get("Cookie") != "d=xoxd-test; dbd=dbd-value" {
+		t.Fatalf("unexpected cookie header: %s", req.Header.Get("Cookie"))
+	}
+}
+
 func TestDoWithRetrySuccess(t *testing.T) {
 	creds := auth.Credentials{Token: "xoxc-test", Cookie: "xoxd-test"}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
