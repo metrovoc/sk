@@ -27,7 +27,11 @@ func New(creds auth.Credentials, httpClient *http.Client) *Client {
 
 func (c *Client) AddAuthHeaders(req *http.Request) {
 	req.Header.Set("Authorization", "Bearer "+c.Creds.Token)
-	req.Header.Set("Cookie", "d="+c.Creds.Cookie)
+	cookie := "d=" + c.Creds.Cookie
+	if dbd := strings.TrimSpace(c.Creds.DBD); dbd != "" {
+		cookie += "; dbd=" + dbd
+	}
+	req.Header.Set("Cookie", cookie)
 }
 
 func (c *Client) DoWithRetry(req *http.Request, body io.ReadSeeker) (*http.Response, error) {

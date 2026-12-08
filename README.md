@@ -65,6 +65,6 @@ For manual login:
 
 1. Open Slack in browser → DevTools (F12)
 2. Network tab → find any API request → copy `token` value (`xoxc-...`)
-3. Application tab → Cookies → copy `d` value (`xoxd-...`)
+3. Application tab → Cookies → copy `d` value (`xoxd-...`) and, if present, `dbd`
 
 Credentials are stored in `~/.sk/accounts/*.json` and the active account is tracked in `~/.sk/current` (mode 0600; directory mode 0700).

@@ -15,6 +15,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	input := Credentials{
 		Token:    "xoxc-test",
 		Cookie:   "xoxd-test",
+		DBD:      "dbd-test",
 		TeamID:   "T123",
 		TeamName: "Acme Corp",
 		UserID:   "U123",

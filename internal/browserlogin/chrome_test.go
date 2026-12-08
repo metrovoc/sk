@@ -221,3 +221,70 @@ func TestTokenCaptureIgnoresRejectedTokens(t *testing.T) {
 		t.Fatalf("captured tokens = %#v, want %#v", got, want)
 	}
 }
+
+func TestTokenCaptureContinuesAcceptingAfterStopAndWait(t *testing.T) {
+	capture := newTokenCapture()
+	capture.add("xoxc-stale")
+	if _, err := capture.stopAndWait(context.Background()); err != nil {
+		t.Fatalf("stopAndWait failed: %v", err)
+	}
+
+	// Simulate fresh token arriving during validation before reject() is called.
+	capture.add("xoxc-fresh")
+	capture.reject([]string{"xoxc-stale"})
+
+	got, err := capture.stopAndWait(context.Background())
+	if err != nil {
+		t.Fatalf("stopAndWait failed: %v", err)
+	}
+	want := []string{"xoxc-fresh"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("captured tokens = %#v, want %#v", got, want)
+	}
+}
+
+func TestTokenCaptureRequeueDoesNotBlacklist(t *testing.T) {
+	capture := newTokenCapture()
+	capture.add("xoxc-valid")
+	first, err := capture.stopAndWait(context.Background())
+	if err != nil {
+		t.Fatalf("stopAndWait failed: %v", err)
+	}
+	capture.requeue(first)
+
+	second, err := capture.stopAndWait(context.Background())
+	if err != nil {
+		t.Fatalf("stopAndWait failed: %v", err)
+	}
+	want := []string{"xoxc-valid"}
+	if !reflect.DeepEqual(second, want) {
+		t.Fatalf("captured tokens = %#v, want %#v", second, want)
+	}
+}
+
+func TestExtractSlackCookies(t *testing.T) {
+	d, dbd, err := extractSlackCookies([]*network.Cookie{
+		{Name: "d", Value: "xoxd-abc"},
+		{Name: "dbd", Value: "dbd-xyz"},
+	})
+	if err != nil {
+		t.Fatalf("extractSlackCookies failed: %v", err)
+	}
+	if d != "xoxd-abc" || dbd != "dbd-xyz" {
+		t.Fatalf("got d=%q dbd=%q, want xoxd-abc / dbd-xyz", d, dbd)
+	}
+
+	d, dbd, err = extractSlackCookies([]*network.Cookie{
+		{Name: "d", Value: "xoxd-only"},
+	})
+	if err != nil {
+		t.Fatalf("extractSlackCookies failed without dbd: %v", err)
+	}
+	if d != "xoxd-only" || dbd != "" {
+		t.Fatalf("got d=%q dbd=%q, want xoxd-only / empty", d, dbd)
+	}
+
+	if _, _, err := extractSlackCookies([]*network.Cookie{{Name: "dbd", Value: "dbd-only"}}); err == nil {
+		t.Fatal("expected error when d cookie is missing")
+	}
+}

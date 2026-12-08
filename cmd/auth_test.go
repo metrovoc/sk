@@ -9,7 +9,6 @@ import (
 
 	"github.com/metrovoc/sk/internal/auth"
 	"github.com/metrovoc/sk/internal/browserlogin"
-	"github.com/spf13/cobra"
 )
 
 func TestLoginAccountNameUsesExplicitAccountFlag(t *testing.T) {
@@ -106,9 +105,9 @@ func TestBrowserLoginCapturesAutomaticallyToNamedProfile(t *testing.T) {
 		if opts.ProfileDir != wantProfile {
 			t.Fatalf("profile dir = %q, want %q", opts.ProfileDir, wantProfile)
 		}
-		return []browserlogin.Credentials{{Token: "xoxc-1", Cookie: "xoxd-1"}}, nil
+		return []browserlogin.Credentials{{Token: "xoxc-1", Cookie: "xoxd-1", DBD: "dbd-1"}}, nil
 	}
-	authenticateBrowserCredential = func(_ *cobra.Command, creds auth.Credentials) (auth.Credentials, error) {
+	authenticateBrowserCredential = func(_ context.Context, creds auth.Credentials) (auth.Credentials, error) {
 		creds.TeamName = "UT-BASE編集部"
 		creds.UserName = "member"
 		return creds, nil
@@ -123,6 +122,9 @@ func TestBrowserLoginCapturesAutomaticallyToNamedProfile(t *testing.T) {
 	}
 	if saved.TeamName != "UT-BASE編集部" {
 		t.Fatalf("saved team = %q", saved.TeamName)
+	}
+	if saved.DBD != "dbd-1" {
+		t.Fatalf("saved dbd = %q, want dbd-1", saved.DBD)
 	}
 }
 

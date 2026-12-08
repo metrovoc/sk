@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -53,6 +54,7 @@ Credentials are stored in ~/.sk/accounts/*.json (mode 0600).`,
 		fmt.Fprintln(out, "To authenticate, open Slack in your browser and get:")
 		fmt.Fprintln(out, "1) xoxc token from Local Storage -> key: token")
 		fmt.Fprintln(out, "2) xoxd cookie from Application -> Cookies -> d")
+		fmt.Fprintln(out, "3) dbd cookie from Application -> Cookies -> dbd (optional, required by newer sessions)")
 		fmt.Fprintln(out, "Paste the values below.")
 
 		token, err := prompt("xoxc token")
@@ -72,7 +74,13 @@ Credentials are stored in ~/.sk/accounts/*.json (mode 0600).`,
 			return errors.New("cookie must start with xoxd-")
 		}
 
-		return authenticateAndSave(cmd, auth.Credentials{Token: token, Cookie: cookie})
+		dbd, err := promptOptional("dbd cookie (optional)")
+		if err != nil {
+			return err
+		}
+		dbd = strings.TrimPrefix(dbd, "dbd=")
+
+		return authenticateAndSave(cmd, auth.Credentials{Token: token, Cookie: cookie, DBD: dbd})
 	},
 }
 
@@ -242,7 +250,7 @@ func init() {
 }
 
 var captureChromeCredentials = browserlogin.Chrome
-var authenticateBrowserCredential = authenticate
+var authenticateBrowserCredential = authenticateWithContext
 
 func browserLogin(cmd *cobra.Command, browser string) error {
 	if !strings.EqualFold(browser, "chrome") {
@@ -270,8 +278,12 @@ func browserLogin(cmd *cobra.Command, browser string) error {
 	captured, err := captureChromeCredentials(cmd.Context(), browserlogin.ChromeOptions{
 		ProfileDir: profileDir,
 		Timeout:    timeout,
-		Validate: func(_ context.Context, candidate browserlogin.Credentials) bool {
-			_, err := authenticateBrowserCredential(cmd, auth.Credentials{Token: candidate.Token, Cookie: candidate.Cookie})
+		Validate: func(ctx context.Context, candidate browserlogin.Credentials) bool {
+			_, err := authenticateBrowserCredential(ctx, auth.Credentials{
+				Token:  candidate.Token,
+				Cookie: candidate.Cookie,
+				DBD:    candidate.DBD,
+			})
 			return err == nil
 		},
 	})
@@ -281,7 +293,11 @@ func browserLogin(cmd *cobra.Command, browser string) error {
 
 	candidates := make([]auth.Credentials, 0, len(captured))
 	for _, candidate := range captured {
-		creds, err := authenticateBrowserCredential(cmd, auth.Credentials{Token: candidate.Token, Cookie: candidate.Cookie})
+		creds, err := authenticateBrowserCredential(cmd.Context(), auth.Credentials{
+			Token:  candidate.Token,
+			Cookie: candidate.Cookie,
+			DBD:    candidate.DBD,
+		})
 		if err != nil {
 			continue
 		}
@@ -322,8 +338,12 @@ func authenticateAndSave(cmd *cobra.Command, creds auth.Credentials) error {
 }
 
 func authenticate(cmd *cobra.Command, creds auth.Credentials) (auth.Credentials, error) {
+	return authenticateWithContext(cmd.Context(), creds)
+}
+
+func authenticateWithContext(ctx context.Context, creds auth.Credentials) (auth.Credentials, error) {
 	client := api.NewClient(creds)
-	resp, err := client.Call(cmd.Context(), "auth.test", nil, api.CallOptions{Paginate: false})
+	resp, err := client.Call(ctx, "auth.test", nil, api.CallOptions{Paginate: false})
 	if err != nil {
 		return auth.Credentials{}, err
 	}
@@ -369,6 +389,25 @@ func selectBrowserWorkspace(cmd *cobra.Command, candidates []auth.Credentials) (
 		return auth.Credentials{}, fmt.Errorf("workspace selection must be between 1 and %d", len(candidates))
 	}
 	return candidates[selection-1], nil
+}
+
+func promptOptional(label string) (string, error) {
+	fmt.Fprintf(os.Stdout, "%s: ", label)
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		input, err := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(os.Stdout)
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(string(input)), nil
+	}
+
+	reader := bufio.NewReader(os.Stdin)
+	text, err := reader.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	return strings.TrimSpace(text), nil
 }
 
 func prompt(label string) (string, error) {

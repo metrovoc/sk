@@ -28,6 +28,7 @@ var xoxcPattern = regexp.MustCompile(`xoxc-[A-Za-z0-9-]+`)
 type Credentials struct {
 	Token  string
 	Cookie string
+	DBD    string
 }
 
 // ChromeOptions configures Chrome-assisted authentication.
@@ -41,14 +42,13 @@ type ChromeOptions struct {
 }
 
 type tokenCapture struct {
-	mu        sync.Mutex
-	accepting bool
-	tokens    map[string]struct{}
-	rejected  map[string]struct{}
-	pending   int
-	idle      chan struct{}
-	changed   chan struct{}
-	firstErr  error
+	mu       sync.Mutex
+	tokens   map[string]struct{}
+	rejected map[string]struct{}
+	pending  int
+	idle     chan struct{}
+	changed  chan struct{}
+	firstErr error
 }
 
 // DefaultChromeProfileDir returns the persistent Chrome profile managed by sk.
@@ -92,6 +92,7 @@ func Chrome(ctx context.Context, opts ChromeOptions) ([]Credentials, error) {
 	}
 	defer cancelBrowser()
 
+	var lastCookie, lastDBD string
 	for {
 		if err := capture.waitUntilQuiet(browserCtx, time.Second); err != nil {
 			return nil, browserLoginWaitError(err)
@@ -103,30 +104,44 @@ func Chrome(ctx context.Context, opts ChromeOptions) ([]Credentials, error) {
 		}
 		if len(captured) == 0 {
 			if opts.Validate != nil {
-				capture.reject(nil)
 				continue
 			}
 			return nil, errors.New("no Slack credentials were detected; wait for the selected workspace to finish loading")
 		}
 
-		cookie, err := slackCookie(browserCtx)
-		if err != nil && opts.Validate == nil {
-			return nil, err
+		cookie, dbd, err := slackCookies(browserCtx)
+		if err != nil {
+			if opts.Validate == nil {
+				return nil, err
+			}
+			capture.requeue(captured)
+			select {
+			case <-browserCtx.Done():
+				return nil, browserLoginWaitError(browserCtx.Err())
+			case <-time.After(500 * time.Millisecond):
+			}
+			continue
+		}
+		if cookie != lastCookie || dbd != lastDBD {
+			capture.clearRejected()
+			lastCookie = cookie
+			lastDBD = dbd
 		}
 
 		credentials := make([]Credentials, 0, len(captured))
-		if err == nil {
-			for _, token := range captured {
-				creds := Credentials{Token: token, Cookie: cookie}
-				if opts.Validate == nil || opts.Validate(browserCtx, creds) {
-					credentials = append(credentials, creds)
-				}
+		rejected := make([]string, 0, len(captured))
+		for _, token := range captured {
+			creds := Credentials{Token: token, Cookie: cookie, DBD: dbd}
+			if opts.Validate == nil || opts.Validate(browserCtx, creds) {
+				credentials = append(credentials, creds)
+			} else {
+				rejected = append(rejected, token)
 			}
 		}
 		if len(credentials) > 0 {
 			return credentials, nil
 		}
-		capture.reject(captured)
+		capture.reject(rejected)
 	}
 }
 
@@ -209,11 +224,10 @@ func newTokenCapture() *tokenCapture {
 	idle := make(chan struct{})
 	close(idle)
 	return &tokenCapture{
-		accepting: true,
-		tokens:    make(map[string]struct{}),
-		rejected:  make(map[string]struct{}),
-		idle:      idle,
-		changed:   make(chan struct{}, 1),
+		tokens:   make(map[string]struct{}),
+		rejected: make(map[string]struct{}),
+		idle:     idle,
+		changed:  make(chan struct{}, 1),
 	}
 }
 
@@ -223,9 +237,6 @@ func (capture *tokenCapture) add(token string) {
 	}
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
-	if !capture.accepting {
-		return
-	}
 	if _, exists := capture.tokens[token]; exists {
 		return
 	}
@@ -239,9 +250,6 @@ func (capture *tokenCapture) add(token string) {
 func (capture *tokenCapture) beginFallback() bool {
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
-	if !capture.accepting {
-		return false
-	}
 	if capture.pending == 0 {
 		capture.idle = make(chan struct{})
 	}
@@ -313,7 +321,6 @@ func (capture *tokenCapture) waitUntilQuiet(ctx context.Context, quietPeriod tim
 
 func (capture *tokenCapture) stopAndWait(ctx context.Context) ([]string, error) {
 	capture.mu.Lock()
-	capture.accepting = false
 	idle := capture.idle
 	capture.mu.Unlock()
 
@@ -328,6 +335,7 @@ func (capture *tokenCapture) stopAndWait(ctx context.Context) ([]string, error) 
 	values := make([]string, 0, len(capture.tokens))
 	for token := range capture.tokens {
 		values = append(values, token)
+		delete(capture.tokens, token)
 	}
 	sort.Strings(values)
 	if len(values) == 0 && capture.firstErr != nil {
@@ -336,7 +344,29 @@ func (capture *tokenCapture) stopAndWait(ctx context.Context) ([]string, error) 
 	return values, nil
 }
 
-// reject discards tokens that failed validation and resumes capturing new ones.
+// requeue restores unvalidated tokens so they can be retried once cookies appear.
+func (capture *tokenCapture) requeue(tokens []string) {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	added := false
+	for _, token := range tokens {
+		if token == "" {
+			continue
+		}
+		if _, rejected := capture.rejected[token]; rejected {
+			continue
+		}
+		if _, exists := capture.tokens[token]; !exists {
+			capture.tokens[token] = struct{}{}
+			added = true
+		}
+	}
+	if added {
+		capture.notify()
+	}
+}
+
+// reject discards tokens that failed validation.
 func (capture *tokenCapture) reject(tokens []string) {
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
@@ -344,7 +374,13 @@ func (capture *tokenCapture) reject(tokens []string) {
 		delete(capture.tokens, token)
 		capture.rejected[token] = struct{}{}
 	}
-	capture.accepting = true
+}
+
+// clearRejected resets rejected tokens when session cookies change.
+func (capture *tokenCapture) clearRejected() {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	clear(capture.rejected)
 }
 
 func (capture *tokenCapture) notify() {
@@ -361,7 +397,7 @@ func browserLoginWaitError(err error) error {
 	return err
 }
 
-func slackCookie(ctx context.Context) (string, error) {
+func slackCookies(ctx context.Context) (string, string, error) {
 	var cookies []*network.Cookie
 	err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
 		var err error
@@ -372,14 +408,32 @@ func slackCookie(ctx context.Context) (string, error) {
 		return err
 	}))
 	if err != nil {
-		return "", fmt.Errorf("read Slack cookie: %w", err)
+		return "", "", fmt.Errorf("read Slack cookies: %w", err)
 	}
+	return extractSlackCookies(cookies)
+}
+
+func extractSlackCookies(cookies []*network.Cookie) (string, string, error) {
+	var dCookie, dbdCookie string
 	for _, cookie := range cookies {
-		if cookie.Name == "d" && strings.HasPrefix(cookie.Value, "xoxd-") {
-			return cookie.Value, nil
+		if cookie == nil {
+			continue
+		}
+		switch cookie.Name {
+		case "d":
+			if dCookie == "" && strings.HasPrefix(cookie.Value, "xoxd-") {
+				dCookie = cookie.Value
+			}
+		case "dbd":
+			if dbdCookie == "" && strings.TrimSpace(cookie.Value) != "" {
+				dbdCookie = cookie.Value
+			}
 		}
 	}
-	return "", errors.New("Slack d cookie was not found in the browser session")
+	if dCookie == "" {
+		return "", "", errors.New("Slack d cookie was not found in the browser session")
+	}
+	return dCookie, dbdCookie, nil
 }
 
 func isSlackCredentialURL(rawURL string) bool {
