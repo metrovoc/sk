@@ -53,7 +53,7 @@ sk download "https://files.slack.com/files-pri/T0123/file.pdf" -o ~/papers/
 
 `sk` uses a Slack browser session — no app installation or admin approval required.
 
-The browser-assisted flow opens Slack in a persistent Chrome profile managed by `sk`. Sign in normally and open the workspace you want to add. Once Slack finishes loading, `sk` captures the session automatically, validates each detected workspace, and prompts you to choose only when more than one workspace is available:
+The browser-assisted flow opens Slack in a persistent Chrome profile managed by `sk`. Sign in and open your workspace in the original Slack tab. If single sign-on opens a second tab, finish signing in there and reopen the workspace in the original tab. Once Slack finishes loading, `sk` captures the session automatically, validates each detected workspace, and prompts you to choose only when more than one workspace is available:
 
 ```bash
 sk auth login --browser chrome

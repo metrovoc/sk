@@ -17,7 +17,7 @@ func TestAddAuthHeaders(t *testing.T) {
 	client := New(creds, nil)
 	client.Sleep = func(ctx context.Context, d time.Duration) error { return nil }
 
-	req, err := http.NewRequest(http.MethodGet, "https://example.com", nil)
+	req, err := http.NewRequest(http.MethodGet, "https://files.slack.com", nil)
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
@@ -35,7 +35,7 @@ func TestAddAuthHeadersIncludesDBD(t *testing.T) {
 	creds := auth.Credentials{Token: "xoxc-test", Cookie: "xoxd-test", DBD: "dbd-value"}
 	client := New(creds, nil)
 
-	req, err := http.NewRequest(http.MethodGet, "https://example.com", nil)
+	req, err := http.NewRequest(http.MethodGet, "https://files.slack.com", nil)
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
@@ -156,7 +156,7 @@ func TestDoWithRetryGivesUp(t *testing.T) {
 	client := New(creds, &http.Client{Transport: transport})
 	client.Sleep = func(ctx context.Context, d time.Duration) error { return nil }
 
-	req, err := http.NewRequest(http.MethodGet, "https://example.com", nil)
+	req, err := http.NewRequest(http.MethodGet, "https://files.slack.com", nil)
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
@@ -166,5 +166,23 @@ func TestDoWithRetryGivesUp(t *testing.T) {
 	}
 	if atomic.LoadInt32(&transport.count) != 6 {
 		t.Fatalf("expected 6 attempts, got %d", transport.count)
+	}
+}
+
+func TestAuthHeadersStrippedOutsideSlackHTTPS(t *testing.T) {
+	client := New(auth.Credentials{Token: "test"}, nil)
+	for _, address := range []string{"https://example.com", "https://slack.com.example.org", "http://slack.com"} {
+		req, err := http.NewRequest(http.MethodGet, address, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Cookie", "test")
+		req.Header.Set("Authorization", "test")
+		if err := client.HTTP.CheckRedirect(req, nil); err != nil {
+			t.Fatal(err)
+		}
+		if req.Header.Get("Cookie") != "" || req.Header.Get("Authorization") != "" {
+			t.Errorf("credentials retained for %s", address)
+		}
 	}
 }

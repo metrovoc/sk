@@ -392,7 +392,7 @@ func (capture *tokenCapture) notify() {
 
 func browserLoginWaitError(err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
-		return errors.New("browser login timed out before Slack credentials were confirmed")
+		return errors.New("browser login timed out before Slack confirmed the session. Retry and open your workspace in the original Slack tab after signing in")
 	}
 	return err
 }

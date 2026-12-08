@@ -14,6 +14,9 @@ import (
 
 func TestDownloadSavesFile(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+			t.Error("download sent Slack credentials to an external host")
+		}
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("payload"))
 	}))
@@ -34,23 +37,6 @@ func TestDownloadSavesFile(t *testing.T) {
 	}
 	if string(data) != "payload" {
 		t.Fatalf("unexpected content: %s", string(data))
-	}
-}
-
-func TestIsSlackHost(t *testing.T) {
-	cases := map[string]bool{
-		"slack.com":          true,
-		"api.slack.com":      true,
-		"files.slack.com":    true,
-		"example.com":        false,
-		"slack.com.evil":     false,
-		"sub.slack.com.evil": false,
-		"":                   false,
-	}
-	for host, expected := range cases {
-		if got := isSlackHost(host); got != expected {
-			t.Fatalf("host %s expected %v, got %v", host, expected, got)
-		}
 	}
 }
 

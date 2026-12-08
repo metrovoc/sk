@@ -1,9 +1,12 @@
 package cmd
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"io"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -186,5 +189,18 @@ func TestLoginAccountNameDefaultsWhenTeamMissing(t *testing.T) {
 	}
 	if name != "default" {
 		t.Fatalf("unexpected account name: %q", name)
+	}
+}
+
+func TestReadLoginValuesFromPipe(t *testing.T) {
+	for input, optional := range map[string]string{"first\nsecond": "", "first\nsecond\nthird\n": "third"} {
+		stream := strings.NewReader(input)
+		reader := bufio.NewReader(stream)
+		for i, want := range []string{"first", "second", optional} {
+			got, err := readLoginValue(stream, reader, io.Discard, "value", i < 2)
+			if err != nil || got != want {
+				t.Fatalf("field %d: got %q, %v", i, got, err)
+			}
+		}
 	}
 }

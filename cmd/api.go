@@ -78,7 +78,7 @@ API reference: https://api.slack.com/methods`,
 		client := api.NewClient(creds)
 		resp, err := client.Call(cmd.Context(), method, params, api.CallOptions{Paginate: opts.Paginate, Limit: opts.Limit})
 		if err != nil {
-			return err
+			return sessionError(err, account)
 		}
 
 		output := any(resp)

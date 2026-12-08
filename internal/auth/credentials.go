@@ -450,9 +450,21 @@ func ensureDir(path string, mode os.FileMode) error {
 }
 
 func writeSecureFile(path string, data []byte, mode os.FileMode) error {
-	if err := os.WriteFile(path, data, mode); err != nil {
+	file, err := os.CreateTemp(filepath.Dir(path), ".sk-*")
+	if err != nil {
 		return err
 	}
-
-	return os.Chmod(path, mode)
+	defer os.Remove(file.Name())
+	if err := file.Chmod(mode); err != nil {
+		file.Close()
+		return err
+	}
+	if _, err := file.Write(data); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
 }
