@@ -33,8 +33,9 @@ type Credentials struct {
 
 // ChromeOptions configures Chrome-assisted authentication.
 type ChromeOptions struct {
-	ProfileDir string
-	Timeout    time.Duration
+	WorkspaceURL string
+	ProfileDir   string
+	Timeout      time.Duration
 	// Validate, when set, filters captured credentials. Rejected tokens are
 	// ignored and capture continues until a valid one appears or Timeout ends,
 	// so a stale session left in the profile does not end the login early.
@@ -63,6 +64,10 @@ func DefaultChromeProfileDir() (string, error) {
 // Chrome opens Slack in a dedicated, persistent Chrome profile and captures the
 // browser-session credentials from Slack API traffic after the user signs in.
 func Chrome(ctx context.Context, opts ChromeOptions) ([]Credentials, error) {
+	startURL, err := workspaceStartURL(opts.WorkspaceURL)
+	if err != nil {
+		return nil, err
+	}
 	profileDir := opts.ProfileDir
 	if profileDir == "" {
 		var err error
@@ -86,7 +91,7 @@ func Chrome(ctx context.Context, opts ChromeOptions) ([]Credentials, error) {
 	defer cancelTimeout()
 
 	capture := newTokenCapture()
-	browserCtx, cancelBrowser, err := launchChrome(ctx, profileDir, capture)
+	browserCtx, cancelBrowser, err := launchChrome(ctx, profileDir, startURL, capture)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +150,22 @@ func Chrome(ctx context.Context, opts ChromeOptions) ([]Credentials, error) {
 	}
 }
 
-func launchChrome(ctx context.Context, profileDir string, capture *tokenCapture) (context.Context, context.CancelFunc, error) {
+func workspaceStartURL(raw string) (string, error) {
+	if raw == "" {
+		return slackClientURL, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
+		return "", errors.New("workspace URL must be an HTTPS Slack address")
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "slack.com" && !strings.HasSuffix(host, ".slack.com") {
+		return "", errors.New("workspace URL must be on slack.com")
+	}
+	return "https://" + host + "/", nil
+}
+
+func launchChrome(ctx context.Context, profileDir, startURL string, capture *tokenCapture) (context.Context, context.CancelFunc, error) {
 	var lastErr error
 	for range 3 {
 		debuggingPort, err := availableDebuggingPort()
@@ -163,7 +183,7 @@ func launchChrome(ctx context.Context, profileDir string, capture *tokenCapture)
 		browserCtx, cancelBrowser := chromedp.NewContext(allocatorCtx)
 		listenForCredentials(browserCtx, capture)
 
-		if err := chromedp.Run(browserCtx, network.Enable(), chromedp.Navigate(slackClientURL)); err == nil {
+		if err := chromedp.Run(browserCtx, network.Enable(), chromedp.Navigate(startURL)); err == nil {
 			return browserCtx, func() {
 				cancelBrowser()
 				cancelAllocator()

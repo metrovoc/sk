@@ -61,6 +61,8 @@ sk auth login --browser chrome
 
 Named accounts use isolated browser profiles under `~/.sk/browser/chrome/accounts/<account>`, preventing one workspace login from replacing another. Logins without `-a` or `SK_ACCOUNT` keep using `~/.sk/browser/chrome`. The default login timeout is five minutes and can be changed with `--browser-timeout`.
 
+After a successful login, sk remembers the workspace address returned by Slack. Refresh a named account with `sk -a work auth login --browser chrome`. For a first login or an account saved by an older version, add `--workspace-url https://your-workspace.slack.com` to open its sign-in page directly.
+
 For manual login:
 
 1. Open Slack in browser → DevTools (F12)

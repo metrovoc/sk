@@ -89,6 +89,7 @@ func TestBrowserLoginCapturesAutomaticallyToNamedProfile(t *testing.T) {
 	t.Setenv("SK_ACCOUNT", "")
 
 	cmd := testAccountCommand(t)
+	cmd.Flags().String("workspace-url", "", "")
 	cmd.Flags().Duration("browser-timeout", 5*time.Minute, "")
 	if err := cmd.Flags().Set("account", "ut-base"); err != nil {
 		t.Fatalf("set account flag failed: %v", err)
@@ -96,6 +97,9 @@ func TestBrowserLoginCapturesAutomaticallyToNamedProfile(t *testing.T) {
 	cmd.SetIn(bytes.NewBuffer(nil))
 	cmd.SetOut(&bytes.Buffer{})
 
+	if err := auth.Save("ut-base", auth.Credentials{Token: "xoxc-old", Cookie: "xoxd-old", WorkspaceURL: "https://example.slack.com/"}); err != nil {
+		t.Fatal(err)
+	}
 	previousCapture := captureChromeCredentials
 	previousAuthenticate := authenticateBrowserCredential
 	t.Cleanup(func() {
@@ -106,6 +110,9 @@ func TestBrowserLoginCapturesAutomaticallyToNamedProfile(t *testing.T) {
 	calls := 0
 	captureChromeCredentials = func(ctx context.Context, opts browserlogin.ChromeOptions) ([]browserlogin.Credentials, error) {
 		wantProfile := filepath.Join(home, ".sk", "browser", "chrome", "accounts", "ut-base")
+		if opts.WorkspaceURL != "https://example.slack.com/" {
+			t.Fatalf("workspace URL = %q", opts.WorkspaceURL)
+		}
 		if opts.ProfileDir != wantProfile {
 			t.Fatalf("profile dir = %q, want %q", opts.ProfileDir, wantProfile)
 		}

@@ -288,3 +288,17 @@ func TestExtractSlackCookies(t *testing.T) {
 		t.Fatal("expected error when d cookie is missing")
 	}
 }
+
+func TestWorkspaceStartURL(t *testing.T) {
+	for input, want := range map[string]string{
+		"": slackClientURL,
+		"https://acme.enterprise.slack.com/path?q=1": "https://acme.enterprise.slack.com/",
+		"http://acme.slack.com":                      "", "https://slack.com.example.org": "",
+		"https://user@acme.slack.com": "", "https://acme.slack.com:1234": "",
+	} {
+		got, err := workspaceStartURL(input)
+		if got != want || (err != nil) != (want == "") {
+			t.Errorf("%q: got %q, %v", input, got, err)
+		}
+	}
+}

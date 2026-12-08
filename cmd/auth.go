@@ -46,6 +46,9 @@ Credentials are stored in ~/.sk/accounts/*.json (mode 0600).`,
 		if err != nil {
 			return err
 		}
+		if cmd.Flags().Changed("workspace-url") && browser == "" {
+			return errors.New("--workspace-url requires --browser chrome")
+		}
 		if browser != "" {
 			return browserLogin(cmd, browser)
 		}
@@ -246,6 +249,7 @@ var authLogoutCmd = &cobra.Command{
 
 func init() {
 	authLoginCmd.Flags().String("browser", "", "capture credentials from a browser session (supported: chrome)")
+	authLoginCmd.Flags().String("workspace-url", "", "Slack workspace URL to open for browser sign-in")
 	authLoginCmd.Flags().Duration("browser-timeout", 5*time.Minute, "maximum time to wait for browser login")
 	authCmd.AddCommand(authLoginCmd)
 	authCmd.AddCommand(authListCmd)
@@ -280,10 +284,20 @@ func browserLogin(cmd *cobra.Command, browser string) error {
 		return err
 	}
 	fmt.Fprintln(out, "Waiting for Slack to finish signing in and capture the workspace automatically...")
+	workspaceURL, err := cmd.Flags().GetString("workspace-url")
+	if err != nil {
+		return err
+	}
+	if workspaceURL == "" && account != "" {
+		if saved, err := auth.Load(account); err == nil {
+			workspaceURL = saved.WorkspaceURL
+		}
+	}
 	var candidates []auth.Credentials
 	_, err = captureChromeCredentials(cmd.Context(), browserlogin.ChromeOptions{
-		ProfileDir: profileDir,
-		Timeout:    timeout,
+		ProfileDir:   profileDir,
+		WorkspaceURL: workspaceURL,
+		Timeout:      timeout,
 		Validate: func(ctx context.Context, candidate browserlogin.Credentials) bool {
 			creds, err := authenticateBrowserCredential(ctx, auth.Credentials{
 				Token:  candidate.Token,
@@ -345,6 +359,7 @@ func authenticateWithContext(ctx context.Context, creds auth.Credentials) (auth.
 	if err != nil {
 		return auth.Credentials{}, err
 	}
+	creds.WorkspaceURL = stringValue(resp["url"])
 	creds.TeamName = stringValue(resp["team"])
 	creds.TeamID = stringValue(resp["team_id"])
 	creds.UserName = stringValue(resp["user"])

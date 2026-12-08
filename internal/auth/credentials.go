@@ -14,13 +14,14 @@ import (
 var errCredentialsNotFound = errors.New("credentials not found, run sk auth login")
 
 type Credentials struct {
-	Token    string `json:"token"`
-	Cookie   string `json:"cookie"`
-	DBD      string `json:"dbd,omitempty"`
-	TeamID   string `json:"team_id,omitempty"`
-	TeamName string `json:"team_name,omitempty"`
-	UserID   string `json:"user_id,omitempty"`
-	UserName string `json:"user_name,omitempty"`
+	WorkspaceURL string `json:"workspace_url,omitempty"`
+	Token        string `json:"token"`
+	Cookie       string `json:"cookie"`
+	DBD          string `json:"dbd,omitempty"`
+	TeamID       string `json:"team_id,omitempty"`
+	TeamName     string `json:"team_name,omitempty"`
+	UserID       string `json:"user_id,omitempty"`
+	UserName     string `json:"user_name,omitempty"`
 }
 
 func Load(account string) (Credentials, error) {
