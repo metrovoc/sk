@@ -280,34 +280,27 @@ func browserLogin(cmd *cobra.Command, browser string) error {
 		return err
 	}
 	fmt.Fprintln(out, "Waiting for Slack to finish signing in and capture the workspace automatically...")
-	captured, err := captureChromeCredentials(cmd.Context(), browserlogin.ChromeOptions{
+	var candidates []auth.Credentials
+	_, err = captureChromeCredentials(cmd.Context(), browserlogin.ChromeOptions{
 		ProfileDir: profileDir,
 		Timeout:    timeout,
 		Validate: func(ctx context.Context, candidate browserlogin.Credentials) bool {
-			_, err := authenticateBrowserCredential(ctx, auth.Credentials{
+			creds, err := authenticateBrowserCredential(ctx, auth.Credentials{
 				Token:  candidate.Token,
 				Cookie: candidate.Cookie,
 				DBD:    candidate.DBD,
 			})
-			return err == nil
+			if err != nil {
+				return false
+			}
+			candidates = append(candidates, creds)
+			return true
 		},
 	})
 	if err != nil {
 		return err
 	}
 
-	candidates := make([]auth.Credentials, 0, len(captured))
-	for _, candidate := range captured {
-		creds, err := authenticateBrowserCredential(cmd.Context(), auth.Credentials{
-			Token:  candidate.Token,
-			Cookie: candidate.Cookie,
-			DBD:    candidate.DBD,
-		})
-		if err != nil {
-			continue
-		}
-		candidates = append(candidates, creds)
-	}
 	if len(candidates) == 0 {
 		return errors.New("Slack credentials were detected but none passed auth.test")
 	}
